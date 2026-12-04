@@ -71,6 +71,8 @@ static u32 buf[NBUF][BUF_SAMPLES] __attribute__((aligned(16)));
 static s32 acc[2][BUF_SAMPLES];
 static u32 buf_pos[NBUF], buf_zinfo[NBUF], buf_ticks[NBUF];
 static u32 playing_buf;
+static volatile u32 cmd_count;      /* CMD interrupts taken (for the MAX line) */
+static u32 mixed_voices;            /* bit i: voice i was mixed in mix_buffer */
 
 static u32 rd32(u32 rom_ofs)
 {
@@ -179,6 +181,7 @@ static void mix_buffer(u32 b)
     buf_zinfo[b] = zinfo_now;
     buf_ticks[b] = ticks_now;
 
+    mixed_voices = 0;
     for (u32 i = 0; i < BUF_SAMPLES; i++)
         acc[0][i] = acc[1][i] = 0;
 
@@ -192,8 +195,10 @@ static void mix_buffer(u32 b)
         }
         for (int i = 0; i < 8; i++) {
             voice *v = &vc[i];
-            if (v->active && !v->ended && v->data)
+            if (v->active && !v->ended && v->data) {
+                mixed_voices |= 1u << i;
                 mix_voice(v, &acc[v->right][done], n);
+            }
         }
         done += n;
         if (tick_left)
@@ -233,12 +238,21 @@ void mixer_dma_irq(void)
     sh->s_zinfo = buf_zinfo[playing_buf];
     sh->s_tick_count = buf_ticks[playing_buf];
 
+    u32 c0 = cmd_count;
     u16 t0 = frt_read();
     mix_buffer(done);                       /* plays after the other two */
     u32 dt = (u16)(frt_read() - t0);
     sh->s_mix_ticks = dt;
-    if (dt > sh->s_mix_max)
+    if (dt > sh->s_mix_max) {               /* where the worst buffer was */
         sh->s_mix_max = dt;
+        sh->s_max_buffer = sh->s_mix_buffers;
+        sh->s_max_pos = buf_pos[done];
+        sh->s_max_cmds = cmd_count - c0;
+        u32 nv = 0;
+        for (u32 m = mixed_voices; m; m >>= 1)
+            nv += m & 1;
+        sh->s_max_voices = nv;
+    }
     sh->s_mix_buffers++;
 }
 
@@ -247,6 +261,7 @@ void mixer_dma_irq(void)
 void mixer_cmd_irq(void)
 {
     u16 hdr = MARS_COMM(COMM_OFS_HEADER);
+    cmd_count++;
     u8 seq = hdr >> 8;
     if (seq != last_seq) {
         u32 h = ring_head;

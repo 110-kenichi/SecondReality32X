@@ -40,6 +40,10 @@ typedef struct {
     u32 s_mix_ticks;        /* FRT ticks the last buffer's mix took */
     u32 s_mix_max;          /* largest s_mix_ticks so far */
     u32 s_mix_buffers;      /* buffers mixed */
+    u32 s_max_buffer;       /* s_mix_buffers when s_mix_max was set */
+    u32 s_max_pos;          /* music position (ord << 16 | row << 8) mixed then */
+    u32 s_max_cmds;         /* CMD packets taken during that mix */
+    u32 s_max_voices;       /* voices mixed in that buffer (any part of it) */
     u32 s_underruns;        /* tick records missing when the mixer needed one */
     u32 s_ord_row;          /* as heard: np_ord << 16 | np_row << 8 | np_zplus */
     u32 s_zinfo;            /* as heard: np_zinfo << 8 | playing */

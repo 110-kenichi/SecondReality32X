@@ -185,6 +185,20 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
     q = text_udec(q, sh->s_underruns, 0);
     text_draw(4, 2 + 4 * TEXT_CH, buf);
 
+    /* the buffer that set MAX: its number, the music position mixed in it,
+     * CMD packets taken during its mix, voices mixed */
+    q = text_str(buf, "B ");
+    q = text_udec(q, sh->s_max_buffer, 5);
+    q = text_str(q, " O ");
+    q = text_udec(q, sh->s_max_pos >> 16, 2);
+    q = text_str(q, " R ");
+    q = text_udec(q, (sh->s_max_pos >> 8) & 0xFF, 2);
+    q = text_str(q, " C ");
+    q = text_udec(q, sh->s_max_cmds, 0);
+    q = text_str(q, " V ");
+    q = text_udec(q, sh->s_max_voices, 0);
+    text_draw(4, 2 + 5 * TEXT_CH, buf);
+
     if (p->kind == TP_DMACOPY || p->kind == TP_DMAFILL) {
         u32 wd, wb;
         testpat_dma_work(&wd, &wb);
@@ -192,7 +206,7 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
         q = text_udec(q, wd, 6);
         q = text_str(q, " B ");             /* the same loop alone */
         q = text_udec(q, wb, 6);
-        text_draw(4, 2 + 5 * TEXT_CH, buf);
+        text_draw(4, 2 + 6 * TEXT_CH, buf);
     }
 }
 

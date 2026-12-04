@@ -75,6 +75,25 @@ Second Reality (Future Crew, 1993) をメガドライブ + 32X へ移植する�
 - 68000 と SH2 の間は COMM レジスタだけ。使い方は `common/sound_ipc.h` と
   `docs/sound.md` (COMM0-10 は 68000、COMM12/14 はスレーブが書く)。
 
+## リセットボタン (ホットスタート)
+
+- 32X が有効なまま MD のリセットを押すと、68000 は 32X の 68000 ベクタ ROM から
+  始まる: SSP = 0、PC = 0x880200 (ares に入っている vector.rom の先頭、
+  PicoDrive `pico/32x/memory.c:2223-2225` も PC は 0x880200)。セキュリティプログラム
+  (0x3F0) は通らない。ROM の 0x200 は `jmp 0x880800` (`sh/start.s`) なので、
+  `md/start.s _start` が最初から動く。
+- SH2 はリセットされず、VRES 割り込み (レベル 14) を受ける (PicoDrive
+  `pico/32x/32x.c:240-243 PicoReset32x`)。VRES の処理 (`sh/start.s`
+  main_reset / slav_reset) で .data を ROM から写し直し、M_OK / S_OK を出して
+  起動時と同じ道 (mstart / sstart) に戻る。68000 は起動時と同じく M_OK / S_OK を待つ。
+- VRES の処理中の SR は 0xD0 (レベル 13 まで禁止、VRES は受ける)。d32xr
+  `crt0.s:785, 1227` と同じ。marsdev のひな形は 0xF0 で、リセットボタンを
+  押している間に来た 2 回目の VRES が、起動後に割り込みを許したところで処理され、
+  68000 が M_OK を待ち終わった後なので止まる、という筋がある (実機で未確認)。
+- ares のリセット (メニュー System → Reset) は 32X を電源投入と同じに戻す
+  (ares `md/m32x/m32x.cpp M32X::power` が io と SDRAM を消し、SH2 を作り直す。
+  VRES は出さない)。ares ではホットスタートを確かめられない。実機で確かめる。
+
 ## 音楽
 
 - 仕組み・受け渡し・数値の出典は `docs/sound.md`。

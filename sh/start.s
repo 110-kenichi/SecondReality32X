@@ -529,10 +529,10 @@ main_vres_irq:
 		nop
 		nop
 
-		mov     #0x0F,r0
-		shll2   r0
-		shll2   r0
-		ldc     r0,sr       /* disallow ints */
+		mov     #0x0D,r0    /* mask levels 1-13: block normal ints, but not a */
+		shll2   r0          /* further VRES (level 14) while the reset button */
+		shll2   r0          /* is still held (d32xr crt0.s:785 and :1227; the */
+		ldc     r0,sr       /* marsdev skeleton used 0x0F = VRES masked too) */
 
 		mov.l   mvri_master_stk,r15
 		mov.l   mvri_master_vres,r0
@@ -709,10 +709,10 @@ slav_vres_irq:
 		nop
 		nop
 
-		mov     #0x0F,r0
-		shll2   r0
-		shll2   r0
-		ldc     r0,sr       /* disallow ints */
+		mov     #0x0D,r0    /* mask levels 1-13: block normal ints, but not a */
+		shll2   r0          /* further VRES (level 14) while the reset button */
+		shll2   r0          /* is still held (d32xr crt0.s:785 and :1227; the */
+		ldc     r0,sr       /* marsdev skeleton used 0x0F = VRES masked too) */
 
 		mov.l   svri_slave_stk,r15
 		mov.l   svri_slave_vres,r0
