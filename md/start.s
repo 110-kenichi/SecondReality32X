@@ -111,7 +111,15 @@ _irq_jmptab:
 _except:
 		TRPBG2	0x00E
 
+	.global	_start
 _start:
+	;// Power-on: the security code at 0x3F0 has loaded SP from ROM 0 (0x01000000).
+	;// Reset button: the 68000 starts from the 32X vector ROM (SSP 0, PC 0x880200
+	;// -> ROM 0x200 jmp 0x880800), so set SP the same way here (d32xr src-md
+	;// crt0.s:158 also sets it). Also the target of md/sound.c sh2_reset_check.
+		move.w	#0x2700,sr
+		lea		0x01000000,sp
+
 	;// Clear Work RAM
 		moveq	#0,d0
 		move.w	#0x3FFF,d1
@@ -158,15 +166,29 @@ _start:
 		dbra	d2,8b
 
 		move.l	#0xC0000000,(a1)		/* write CRAM address 0 */
-		move.w	#0x0000,(a2)			/* entry 0 = black (MD backdrop) */
+		move.w	#0x0E00,(a2)			/* backdrop blue: start-up (stage colours: AGENTS.md) */
+
+	;// 32X screen off until the master SH2 sets it again (sh/video.c), so the
+	;// MD backdrop (stage colour) shows. Same steps as the cold-start path of
+	;// the security code (0x704-0x734 in the ROM): clear FM until it reads 0,
+	;// then bitmap mode = 0. After the reset button FM is still 1.
+		lea		0xA15100,a3
+	3:
+		bclr	#7,(a3)
+		bne.s	3b
+		move.w	#0,0x80(a3)				/* A15180 bitmap mode: blank */
 
 		move.b	#0,(0xA15107)			/* clear RV - allow SH2 to access ROM */
 		move.w	#0,(JoypadState)		/* controller 1 (COMM8) */
 		move.l	#0,(SoundSlaveRegs)		/* COMM12/14 = 0: sound link not ready yet
 										   (before the SH2s run; the slave owns them after) */
+		move.l	#0xC0000000,(VDP_CTRL_PORT)
+		move.w	#0x0E0E,(VDP_DATA_PORT)		/* magenta: waiting for M_OK */
 	0:
 		cmp.l	#0x4D5F4F4B,(MARS_COMM0)	/* M_OK */
 		bne.s	0b							/* wait for master ok */
+		move.l	#0xC0000000,(VDP_CTRL_PORT)
+		move.w	#0x0EE0,(VDP_DATA_PORT)		/* cyan: waiting for S_OK */
 	1:
 		cmp.l	#0x535F4F4B,(MARS_COMM4)	/* S_OK */
 		bne.s	1b							/* wait for slave ok */

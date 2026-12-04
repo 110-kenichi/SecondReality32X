@@ -25,11 +25,16 @@ static const u8 *rom(u32 offset)
     return (const u8 *)(MD_ROM_WINDOW + offset);
 }
 
-static void halt(u16 color)
+/* MD backdrop colour (CRAM 0): start-up stage or error code, see AGENTS.md */
+static void backdrop(u16 color)
 {
-    /* MD backdrop colour = error code (no other output on the 68000) */
     *(volatile u32 *)VDP_CTRL_PORT = CRAM_ADDR_CMD;
     *(volatile u16 *)VDP_DATA_PORT = color;
+}
+
+static void halt(u16 color)
+{
+    backdrop(color);
     for (;;) ;
 }
 
@@ -46,7 +51,9 @@ void main(void)
     if (!zinitmodule(rom(song)))
         halt(0x00E0);                                   /* green */
 
+    backdrop(0x00EE);                       /* yellow: waiting for the mixer */
     sound_wait_ready();
+    backdrop(0x0000);                       /* black: running */
     zplaysong(0);
     sound_start_song(song, pan);
 

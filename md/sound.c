@@ -20,6 +20,23 @@
 #endif
 #define INT_SLAVE   0x0002  /* MARS_INT_CTRL bit 1 = CMD interrupt to the slave */
 
+/* The SH2s handled a VRES (reset button) after this 68000 start-up had
+ * already taken their M_OK / S_OK: they wait again in sh/start.s
+ * mstart / sstart for the 68000 to clear COMM0. Run the 68000 start-up
+ * again (md/start.s _start). After start-up COMM0..6 only carry packets,
+ * which never hold both words: a VOICE w0 has an instrument number in its
+ * high byte (MUSIC0 has fewer than 0x4D), a TICK w0 is a sample count. */
+#ifndef SH2_RESET_CHECK
+extern void _start(void) __attribute__((noreturn));
+static void sh2_reset_check(void)
+{
+    if (*(volatile u32 *)MARS_COMM0 == 0x4D5F4F4B &&        /* M_OK */
+        *(volatile u32 *)MARS_COMM4 == 0x535F4F4B)          /* S_OK */
+        _start();
+}
+#define SH2_RESET_CHECK() sh2_reset_check()
+#endif
+
 static u8 seq;              /* header seq of the last packet sent */
 static u16 produced;        /* ticks sent */
 static u32 tick_acc;        /* 0 .. TICK_UNIT-1, see common/sound_ipc.h */
@@ -32,7 +49,8 @@ static struct {
 
 static void send(u8 type, u8 voice, u16 w0, u16 w1, u16 w2, u16 w3)
 {
-    while ((COMM(COMM_OFS_ACK) & 0x00FF) != seq) ;   /* previous one taken */
+    while ((COMM(COMM_OFS_ACK) & 0x00FF) != seq)    /* previous one taken */
+        SH2_RESET_CHECK();
     COMM(COMM_OFS_PAYLOAD + 0) = w0;
     COMM(COMM_OFS_PAYLOAD + 2) = w1;
     COMM(COMM_OFS_PAYLOAD + 4) = w2;
@@ -44,7 +62,8 @@ static void send(u8 type, u8 voice, u16 w0, u16 w1, u16 w2, u16 w3)
 
 void sound_wait_ready(void)
 {
-    while ((COMM(COMM_OFS_ACK) & SND_READY_MASK) != SND_READY) ;
+    while ((COMM(COMM_OFS_ACK) & SND_READY_MASK) != SND_READY)
+        SH2_RESET_CHECK();
     seq = (u8)COMM(COMM_OFS_ACK);
     produced = COMM(COMM_OFS_CONSUMED);
 }
@@ -59,6 +78,7 @@ void sound_start_song(u32 rom_offset, u8 pan_mask)
 
 int sound_queue_room(void)
 {
+    SH2_RESET_CHECK();
     return (u16)(produced - COMM(COMM_OFS_CONSUMED)) < QUEUE_TICKS;
 }
 

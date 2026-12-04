@@ -71,6 +71,10 @@ static u32 buf[NBUF][BUF_SAMPLES] __attribute__((aligned(16)));
 static s32 acc[2][BUF_SAMPLES];
 static u32 buf_pos[NBUF], buf_zinfo[NBUF], buf_ticks[NBUF];
 static u32 playing_buf;
+/* Voices whose step is at least this read their samples through the
+ * cache-through ROM alias instead of the cached one. Set by rom_bench() from
+ * timings taken on this machine at start-up; ~0 = always cached. */
+static u32 ct_step = ~0u;
 static volatile u32 cmd_count;      /* CMD interrupts taken (for the MAX line) */
 static u32 mixed_voices;            /* bit i: voice i was mixed in mix_buffer */
 
@@ -152,8 +156,8 @@ static int next_tick(void)
 
 static void mix_voice(voice *v, s32 *out, u32 n)
 {
-    const s8 *d = v->data;
     u32 pos = v->pos, step = v->step, end = v->end;
+    const s8 *d = step >= ct_step ? (const s8 *)CACHE_THROUGH(v->data) : v->data;
     s32 g = v->gain;
     for (u32 i = 0; i < n; i++) {
         out[i] += d[pos >> 16] * g;
@@ -277,6 +281,46 @@ void mixer_cmd_irq(void)
     MARS_COMM(COMM_OFS_ACK) = SND_READY | seq;
 }
 
+/* Time one buffer of one voice read from ROM, cached and cache-through,
+ * at the steps in bench_step (1, 2, 4 and 10 bytes per sample; 10 is about
+ * the largest step MUSIC0 uses: 0xA2644 at order 72 row 0, from
+ * tools/host_render.c). The cache is purged before each run, as after the
+ * slave has been drawing. ct_step = the smallest step at which the
+ * cache-through read was faster. Shown on the measurement screen. */
+#define SH2_CCR (*(volatile u8 *)0xFFFFFE92)   /* sh/start.s CacheControl */
+static const u32 bench_step[BENCH_STEPS] = { 0x10000, 0x20000, 0x40000, 0xA0000 };
+
+static void rom_bench(void)
+{
+    volatile shared_block *sh = SHARED;
+    voice v = { 0 };
+    v.gain = 64;
+    v.end = 0xFFFF0000u;                    /* no end inside one buffer */
+    v.loop = 0;
+    for (u32 i = 0; i < BENCH_STEPS; i++) {
+        u32 t[2];
+        for (u32 through = 0; through < 2; through++) {
+            v.pos = 0;
+            v.step = bench_step[i];
+            v.data = (const s8 *)(ROM_SH2 + DATA_BASE);
+            ct_step = through ? 0 : ~0u;
+            SH2_CCR = 0x11;                 /* purge, cache on */
+            u16 t0 = frt_read();
+            mix_voice(&v, acc[0], BUF_SAMPLES);
+            t[through] = (u16)(frt_read() - t0);
+        }
+        sh->s_bench_cached[i] = t[0];
+        sh->s_bench_through[i] = t[1];
+    }
+    ct_step = ~0u;
+    for (u32 i = 0; i < BENCH_STEPS; i++)
+        if (sh->s_bench_through[i] < sh->s_bench_cached[i]) {
+            ct_step = bench_step[i];
+            break;
+        }
+    sh->s_ct_step = ct_step;
+}
+
 void mixer_init(void)
 {
     /* DMA channel 1 and its interrupt (d32xr marssound.c:1462-1467,
@@ -290,6 +334,8 @@ void mixer_init(void)
     SH2_DMA_DMAOR = 1;
     SH2_DMA_VCR1 = 66;
     SH2_INT_IPRA = (SH2_INT_IPRA & 0xF0FF) | 0x0400;
+
+    rom_bench();
 
     /* PWM (d32xr marshw.c:318-345 Mars_InitPWM) */
     MARS_PWM_MONO = 1;

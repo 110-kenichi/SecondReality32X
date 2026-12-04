@@ -199,6 +199,24 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
     q = text_udec(q, sh->s_max_voices, 0);
     text_draw(4, 2 + 5 * TEXT_CH, buf);
 
+    /* ROM read cost of one buffer at steps 1, 2, 4, 10 (sh/mixer.c rom_bench):
+     * C cached, T cache-through; X = step from which the mixer reads through
+     * (0 = never) */
+    q = text_str(buf, "C");
+    for (u32 i = 0; i < BENCH_STEPS; i++) {
+        q = text_str(q, " ");
+        q = text_udec(q, sh->s_bench_cached[i], 4);
+    }
+    text_draw(4, 2 + 7 * TEXT_CH, buf);
+    q = text_str(buf, "T");
+    for (u32 i = 0; i < BENCH_STEPS; i++) {
+        q = text_str(q, " ");
+        q = text_udec(q, sh->s_bench_through[i], 4);
+    }
+    q = text_str(q, " X");
+    q = text_udec(q, sh->s_ct_step == ~0u ? 0 : sh->s_ct_step >> 16, 0);
+    text_draw(4, 2 + 8 * TEXT_CH, buf);
+
     if (p->kind == TP_DMACOPY || p->kind == TP_DMAFILL) {
         u32 wd, wb;
         testpat_dma_work(&wd, &wb);

@@ -22,6 +22,7 @@ static uint16_t host_intctl;
 static volatile uint16_t *host_comm_ref(int ofs);
 #define COMM(ofs)   (*host_comm_ref(ofs))
 #define MARS_INTCTL host_intctl
+#define SH2_RESET_CHECK() ((void)0)
 
 #include "../md/player.c"
 #include "../md/sound.c"

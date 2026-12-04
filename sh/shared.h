@@ -13,6 +13,8 @@
 
 #include "hw.h"
 
+#define BENCH_STEPS 4           /* sh/mixer.c rom_bench */
+
 /* how the 200 image lines are split between the CPUs */
 enum { SPLIT_BAND = 0, SPLIT_INTERLEAVE = 1 };
 
@@ -44,6 +46,9 @@ typedef struct {
     u32 s_max_pos;          /* music position (ord << 16 | row << 8) mixed then */
     u32 s_max_cmds;         /* CMD packets taken during that mix */
     u32 s_max_voices;       /* voices mixed in that buffer (any part of it) */
+    u32 s_bench_cached[BENCH_STEPS];  /* sh/mixer.c rom_bench: one buffer, */
+    u32 s_bench_through[BENCH_STEPS]; /* cached / cache-through ROM reads */
+    u32 s_ct_step;          /* step from which the mixer reads cache-through */
     u32 s_underruns;        /* tick records missing when the mixer needed one */
     u32 s_ord_row;          /* as heard: np_ord << 16 | np_row << 8 | np_zplus */
     u32 s_zinfo;            /* as heard: np_zinfo << 8 | playing */

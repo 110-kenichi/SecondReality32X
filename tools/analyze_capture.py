@@ -70,7 +70,7 @@ print('runs:', ' '.join(f'{r[0]}{len(r)}' for r in runs[:24]), '...' if len(runs
 
 # decode the measurement text (sh/text.c: 5x7 glyphs at 2x in 12x18 cells,
 # glyph row r at cell rows 2+2r, column k at cell columns 2k; sh/master.c
-# draws up to six lines at x 4, y 2 / 20 / 38 / 56 / 74 / 92)
+# draws up to nine lines at x 4, y 2 + 18 n)
 src = open(os.path.join(os.path.dirname(__file__), '..', 'sh', 'text.c')).read()
 font = {}
 for ch, rows_ in re.findall(r"\{'(.)', \{([^}]*)\}\}", src):
@@ -94,5 +94,5 @@ def read_text(tx, ty, n=26):
     return out.rstrip()
 
 
-for ty in (2, 20, 38, 56, 74, 92):
+for ty in range(2, 2 + 9 * 18, 18):
     print(f'text line y={ty:2d}: "{read_text(4, ty)}"')
