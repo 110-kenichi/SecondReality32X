@@ -128,6 +128,13 @@
 - DMA がそのバッファを鳴らし始めたら、共有ブロックに出す (`sh/shared.h s_ord_row` など)。
 - 位置の誤差は 1 バッファ (16.7 ms) 以内。
 
+## 決定事項
+
+- 2026-12-05 ユーザー承認 (「原作MUSIC0.S3Mとテンポ120でOK」): 曲データは原作
+  `reference/SecondReality/MAIN/MUSIC0.S3M` を変換して使う (Modland の std 版は
+  使わない)。MUSIC0 の初期テンポは原作 `MAIN/STARTMUS.C:257` の
+  `module[50]=0x78` どおり 120。
+
 ## ROM 上のデータ
 
 - `tools/make_data.py` が `build/data.bin` を作り、`tools/fixrom.py` が
