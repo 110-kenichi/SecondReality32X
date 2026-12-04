@@ -422,7 +422,28 @@ main_v_irq:
 		nop
 		nop
 
-		! handle V IRQ
+		! count VBlanks and time them with the FRT (sh/vbl.h g_vbl:
+		! +0 count, +4 FRT ticks since the previous VBlank, +8 last FRC)
+		mov.l   r2,@-r15
+		mov.l   r3,@-r15
+		mov.l   mvi_frc,r2
+		mov.b   @r2,r3          /* FRCH first: latches FRCL */
+		mov.b   @(1,r2),r0      /* FRCL */
+		extu.b  r3,r3
+		shll8   r3
+		extu.b  r0,r0
+		or      r0,r3           /* r3 = FRC */
+		mov.l   mvi_vbl,r1
+		mov.l   @(8,r1),r0
+		mov.l   r3,@(8,r1)
+		sub     r0,r3
+		extu.w  r3,r3           /* 16-bit difference */
+		mov.l   r3,@(4,r1)
+		mov.l   @r1,r0
+		add     #1,r0
+		mov.l   r0,@r1
+		mov.l   @r15+,r3
+		mov.l   @r15+,r2
 
 		mov.l   @r15+,r1
 		mov.l   @r15+,r0
@@ -432,6 +453,10 @@ main_v_irq:
 		.align  2
 mvi_mars_adapter:
 		.long   0x20004000
+mvi_frc:
+		.long   0xFFFFFE12
+mvi_vbl:
+		.long   _g_vbl
 
 main_h_irq:
 		mov.l   r1,@-r15

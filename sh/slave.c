@@ -27,9 +27,7 @@ void s_main(void)
         p.profile = sh->p.profile;
         p.phase = sh->p.phase;
 
-        u16 t0 = frt_read();
-        testpat_render(CPU_SLAVE, &p);
-        sh->s_ticks = (u16)(frt_read() - t0);
+        sh->s_ticks = testpat_render(CPU_SLAVE, &p);   /* render only, not the wait */
         sh->s_frame = f;
     }
 }

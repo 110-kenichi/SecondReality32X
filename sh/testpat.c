@@ -1,5 +1,6 @@
 #include "testpat.h"
 #include "video.h"
+#include "frt.h"
 
 int line_owner(const split_params *p, int y)
 {
@@ -18,9 +19,11 @@ static int line_weight(u32 profile, int y)
     return 1;
 }
 
-void testpat_render(int cpu, const split_params *p)
+u32 testpat_render(int cpu, const split_params *p)
 {
     u32 base = cpu == CPU_MASTER ? PAL_MASTER : PAL_SLAVE;
+    u32 total = 0;
+    u16 prev = frt_read();
     for (int y = 0; y < IMG_H; y++) {
         if (line_owner(p, y) != cpu)
             continue;
@@ -37,5 +40,10 @@ void testpat_render(int cpu, const split_params *p)
                 d[x >> 2] = (c0 << 24) | (c1 << 16) | (c2 << 8) | c3;
             }
         }
+        u16 now = frt_read();
+        total += (u16)(now - prev);
+        prev = now;
     }
+    u16 now = frt_read();
+    return total + (u16)(now - prev);
 }

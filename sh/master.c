@@ -18,8 +18,10 @@
 #include "frt.h"
 #include "testpat.h"
 #include "text.h"
+#include "vbl.h"
 
 shared_block g_shared __attribute__((aligned(16)));
+volatile vbl_state g_vbl;
 
 /* Start-up split. Design doc (2026-12-04): polygon parts split by alternate
  * lines; band split starts at 100/100. Override with make DEFS=... */
@@ -100,6 +102,12 @@ static void publish(volatile shared_block *sh, const split_params *p, u32 frame)
     sh->m_frame = frame;          /* last: the slave starts on this */
 }
 
+/* Text at 2x size (12x18 cells), three lines:
+ *   I 1:1 W1 P0 V1           split, load passes, load profile, VBlanks/frame
+ *   M 009463 S 009470 F 011998   FRT ticks: master render, slave render,
+ *                                one VBlank period
+ *   M 079% S 079% TICK 1.39US    render time / VBlank period
+ */
 static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
                        u32 vbl_ticks, u32 vbls)
 {
@@ -123,25 +131,23 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
     q = text_udec(q, vbls, 0);
     if (!video_is_ntsc())
         q = text_str(q, " PAL!");
-    text_draw(1, 1, buf);
+    text_draw(4, 2, buf);
 
-    /* FRT ticks: master render, slave render, one VBlank period */
     q = text_str(buf, "M ");
-    q = text_udec(q, m_ticks, 5);
+    q = text_udec(q, m_ticks, 6);
     q = text_str(q, " S ");
-    q = text_udec(q, s_ticks, 5);
+    q = text_udec(q, s_ticks, 6);
     q = text_str(q, " F ");
-    q = text_udec(q, vbl_ticks, 5);
-    text_draw(1, 10, buf);
+    q = text_udec(q, vbl_ticks, 6);
+    text_draw(4, 2 + TEXT_CH, buf);
 
-    /* render time as % of one VBlank period */
     if (vbl_ticks) {
         q = text_str(buf, "M ");
         q = text_udec(q, m_ticks * 100 / vbl_ticks, 3);
         q = text_str(q, "% S ");
         q = text_udec(q, s_ticks * 100 / vbl_ticks, 3);
-        q = text_str(q, "%");
-        text_draw(1, 19, buf);
+        q = text_str(q, "% TICK 1.39US");
+        text_draw(4, 2 + 2 * TEXT_CH, buf);
     }
 }
 
@@ -157,8 +163,10 @@ int m_main(void)
     video_init();
     make_palette();
 
+    MARS_INTMASK_LO = MARS_INT_V;   /* master VBlank interrupt (sh/vbl.h) */
+
     u16 t_flip = frt_read();
-    u32 vbl_prev = MARS_COMM12;
+    u32 c_flip = g_vbl.count;
 
     for (;;) {
         u16 pad = MARS_COMM8 & 0x00FF;
@@ -168,9 +176,7 @@ int m_main(void)
 
         publish(sh, &p, ++frame);
 
-        u16 t0 = frt_read();
-        testpat_render(CPU_MASTER, &p);
-        m_ticks = (u16)(frt_read() - t0);
+        m_ticks = testpat_render(CPU_MASTER, &p);   /* render only */
 
         while (sh->s_frame != frame) ;
         s_ticks = sh->s_ticks;
@@ -181,15 +187,21 @@ int m_main(void)
         video_flip_request();
         video_flip_wait();
 
-        /* frame length: FRT ticks between swaps, divided by the 68000's
-         * VBlank count over the same time = ticks per VBlank */
+        /* VBlanks per frame. The swap and the VBlank interrupt happen at the
+         * same moment, so the interrupt count read here may or may not include
+         * this VBlank yet (+-1). Up to 4 VBlanks the 16-bit FRT time between
+         * swaps (no wrap below 91 ms = 7.6 VBlanks) divided by the measured
+         * VBlank period is used instead, rounded; slower frames use the count. */
         u16 now = frt_read();
-        u32 v = MARS_COMM12;
+        u32 c = g_vbl.count;
         u32 dt = (u16)(now - t_flip);
-        vbls = v - vbl_prev;
-        vbl_ticks = vbls ? dt / vbls : 0;
+        vbl_ticks = g_vbl.period;
+        if (c - c_flip <= 4 && vbl_ticks)
+            vbls = (dt + vbl_ticks / 2) / vbl_ticks;
+        else
+            vbls = c - c_flip;
         t_flip = now;
-        vbl_prev = v;
+        c_flip = c;
     }
     return 0;
 }

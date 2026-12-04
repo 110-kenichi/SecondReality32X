@@ -5,6 +5,7 @@ param(
     [string]$Rom = "$PSScriptRoot\..\build\sr32x.32x",
     [int]$Seconds = 10,
     [string]$Out = "$PSScriptRoot\..\build\capture.png",
+    [int]$Shots = 1,          # more captures, 3 s apart: build/capture-2.png ...
     [string]$Ares = $(if ($env:ARES_EXE) { $env:ARES_EXE } else { "D:\OpenCode\tools\ares\ares-v148\ares.exe" })
 )
 $ErrorActionPreference = 'Stop'
@@ -31,23 +32,27 @@ try {
     $p.Refresh()
     $h = $p.MainWindowHandle
     if ($h -eq [IntPtr]::Zero) { throw "ares window not found" }
-    # PrintWindow with PW_RENDERFULLCONTENT (2) captures the window even when
-    # another window covers it; then crop to the client area.
-    $wr = New-Object W+RECT
-    [W]::GetWindowRect($h, [ref]$wr) | Out-Null
-    $full = New-Object System.Drawing.Bitmap ($wr.R - $wr.L), ($wr.B - $wr.T)
-    $g = [System.Drawing.Graphics]::FromImage($full)
-    $hdc = $g.GetHdc()
-    [W]::PrintWindow($h, $hdc, 2) | Out-Null
-    $g.ReleaseHdc($hdc); $g.Dispose()
-    $r = New-Object W+RECT
-    [W]::GetClientRect($h, [ref]$r) | Out-Null
-    $pt = New-Object W+POINT
-    [W]::ClientToScreen($h, [ref]$pt) | Out-Null
-    $w = $r.R - $r.L; $hh = $r.B - $r.T
-    $bmp = $full.Clone((New-Object System.Drawing.Rectangle ($pt.X - $wr.L), ($pt.Y - $wr.T), $w, $hh), $full.PixelFormat)
-    $bmp.Save((Join-Path (Resolve-Path (Split-Path $Out)) (Split-Path $Out -Leaf)), [System.Drawing.Imaging.ImageFormat]::Png)
-    "captured ${w}x${hh} -> $Out"
+    for ($shot = 1; $shot -le $Shots; $shot++) {
+        if ($shot -gt 1) { Start-Sleep -Seconds 3 }
+        # PrintWindow with PW_RENDERFULLCONTENT (2) captures the window even when
+        # another window covers it; then crop to the client area.
+        $wr = New-Object W+RECT
+        [W]::GetWindowRect($h, [ref]$wr) | Out-Null
+        $full = New-Object System.Drawing.Bitmap ($wr.R - $wr.L), ($wr.B - $wr.T)
+        $g = [System.Drawing.Graphics]::FromImage($full)
+        $hdc = $g.GetHdc()
+        [W]::PrintWindow($h, $hdc, 2) | Out-Null
+        $g.ReleaseHdc($hdc); $g.Dispose()
+        $r = New-Object W+RECT
+        [W]::GetClientRect($h, [ref]$r) | Out-Null
+        $pt = New-Object W+POINT
+        [W]::ClientToScreen($h, [ref]$pt) | Out-Null
+        $w = $r.R - $r.L; $hh = $r.B - $r.T
+        $bmp = $full.Clone((New-Object System.Drawing.Rectangle ($pt.X - $wr.L), ($pt.Y - $wr.T), $w, $hh), $full.PixelFormat)
+        $name = if ($shot -eq 1) { $Out } else { $Out -replace '\.png$', "-$shot.png" }
+        $bmp.Save((Join-Path (Resolve-Path (Split-Path $name)) (Split-Path $name -Leaf)), [System.Drawing.Imaging.ImageFormat]::Png)
+        "captured ${w}x${hh} -> $name"
+    }
 } finally {
     if (!$p.HasExited) { $p.Kill() }
 }

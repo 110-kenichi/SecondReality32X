@@ -25,6 +25,12 @@ static const glyph font[] = {
     {'S', {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E}},
     {'V', {0x11,0x11,0x11,0x11,0x11,0x0A,0x04}},
     {'W', {0x11,0x11,0x11,0x15,0x15,0x15,0x0A}},
+    {'C', {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E}},
+    {'K', {0x11,0x12,0x14,0x18,0x14,0x12,0x11}},
+    {'T', {0x1F,0x04,0x04,0x04,0x04,0x04,0x04}},
+    {'U', {0x11,0x11,0x11,0x11,0x11,0x11,0x0E}},
+    {'=', {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00}},
+    {'.', {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C}},
     {'%', {0x18,0x19,0x02,0x04,0x08,0x13,0x03}},
     {':', {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00}},
     {'-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00}},
@@ -40,19 +46,31 @@ static const u8 *find_glyph(char c)
     return font[sizeof(font) / sizeof(font[0]) - 1].row;   /* space */
 }
 
+/* 32-bit writes: a cell row is 12 pixels = 3 longs */
 void text_draw(int x, int y, const char *s)
 {
-    for (; *s; s++, x += 6) {
-        if (x + 6 > IMG_W)
+    const u32 fg = PAL_TEXT_FG, bg = PAL_TEXT_BG;
+    for (; *s; s++, x += TEXT_CW) {
+        if (x + TEXT_CW > IMG_W)
             break;
         const u8 *g = find_glyph(*s);
-        for (int r = 0; r < 9; r++) {
+        for (int r = 0; r < TEXT_CH; r++) {
             if (y + r >= IMG_H)
                 break;
-            volatile u8 *d = IMG_LINE(y + r) + x;
-            u8 bits = (r >= 1 && r <= 7) ? g[r - 1] : 0;
-            for (int c = 0; c < 6; c++)
-                d[c] = (c < 5 && (bits & (0x10 >> c))) ? PAL_TEXT_FG : PAL_TEXT_BG;
+            /* glyph row (r - 2) / 2 for cell rows 2..15, blank otherwise */
+            int gr = (r - 2) >> 1;
+            u8 bits = (r >= 2 && gr < 7) ? g[gr] : 0;
+            volatile u32 *d = (volatile u32 *)(IMG_LINE(y + r) + x);
+            for (int k = 0; k < 3; k++) {
+                /* pixels 4k..4k+3 of the cell = glyph columns 2k and 2k+1 */
+                u32 w = 0;
+                for (int q = 0; q < 2; q++) {
+                    int col = 2 * k + q;
+                    u32 c = (col < 5 && (bits & (0x10 >> col))) ? fg : bg;
+                    w = (w << 16) | (c << 8) | c;
+                }
+                d[k] = w;
+            }
         }
     }
 }
