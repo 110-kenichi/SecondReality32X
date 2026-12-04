@@ -22,8 +22,25 @@ enum {
     TP_FILL32U = 2,   /* one colour per line, 8 x 32-bit writes per loop */
     TP_FILL8   = 3,   /* one colour per line, 8-bit writes */
     TP_FILL16  = 4,   /* one colour per line, 16-bit writes */
-    TP_KINDS   = 5
+    /* whole screen by the master alone (the slave draws nothing):
+     * is the frame buffer bandwidth shared by the two CPUs or per CPU? */
+    TP_SOLO32  = 5,   /* = K1 loop, all 200 lines */
+    TP_SOLO32U = 6,   /* = K2 loop, all 200 lines */
+    TP_VDPFILL = 7,   /* 32X VDP auto fill, 125 fills of 256 words */
+    TP_DMACOPY = 8,   /* SH2 DMAC ch0: SDRAM image -> frame buffer */
+    TP_DMAFILL = 9,   /* SH2 DMAC ch0: one long in SDRAM -> frame buffer */
+    /* colour computed per pixel (line split as usual): where to build a line */
+    TP_PIX8    = 10,  /* straight into the frame buffer, 8-bit writes */
+    TP_PIXSD   = 11,  /* in SDRAM (cached), then 32-bit copy */
+    TP_PIXOC   = 12,  /* in on-chip RAM (cache in 2-way + 2 KB RAM mode),
+                         then 32-bit copy */
+    TP_KINDS   = 13
 };
+
+/* K8 / K9: CPU work done while the DMA runs (master only, FRT ticks):
+ * work_dma = time of a fixed register-only loop started right after the DMA,
+ * work_base = the same loop with no DMA running */
+void testpat_dma_work(u32 *work_dma, u32 *work_base);
 
 int  line_owner(const split_params *p, int y);
 /* returns the render time in FRT ticks (sum of per-line differences, so it

@@ -12,7 +12,8 @@
  *      Left/Right = slave lines per period (band: band line by 1),
  *      B = load passes 1..8, C = load profile, START = line write kind
  *      (K0 pattern, K1 fill 32-bit, K2 fill 32-bit x8 unrolled, K3 fill 8-bit,
- *      K4 fill 16-bit; testpat.h).
+ *      K4 fill 16-bit, K5-K9 whole screen by the master alone, K10-K12 line
+ *      built per pixel; testpat.h).
  */
 #include "hw.h"
 #include "shared.h"
@@ -183,6 +184,16 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
     q = text_str(q, " U ");
     q = text_udec(q, sh->s_underruns, 0);
     text_draw(4, 2 + 4 * TEXT_CH, buf);
+
+    if (p->kind == TP_DMACOPY || p->kind == TP_DMAFILL) {
+        u32 wd, wb;
+        testpat_dma_work(&wd, &wb);
+        q = text_str(buf, "W ");            /* CPU loop with the DMA running */
+        q = text_udec(q, wd, 6);
+        q = text_str(q, " B ");             /* the same loop alone */
+        q = text_udec(q, wb, 6);
+        text_draw(4, 2 + 5 * TEXT_CH, buf);
+    }
 }
 
 int m_main(void)
