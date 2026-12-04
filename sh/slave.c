@@ -1,0 +1,35 @@
+/*
+ * Slave SH2, stage 1: render the slave's lines of each frame the master
+ * publishes, then report the frame number and the render time (shared.h).
+ */
+#include "hw.h"
+#include "shared.h"
+#include "frt.h"
+#include "testpat.h"
+
+void s_main(void)
+{
+    volatile shared_block *sh = SHARED;
+    u32 last = 0;
+
+    frt_init();
+    for (;;) {
+        u32 f;
+        while ((f = sh->m_frame) == last) ;
+        last = f;
+
+        split_params p;
+        p.mode = sh->p.mode;
+        p.band = sh->p.band;
+        p.il_m = sh->p.il_m;
+        p.il_s = sh->p.il_s;
+        p.work = sh->p.work;
+        p.profile = sh->p.profile;
+        p.phase = sh->p.phase;
+
+        u16 t0 = frt_read();
+        testpat_render(CPU_SLAVE, &p);
+        sh->s_ticks = (u16)(frt_read() - t0);
+        sh->s_frame = f;
+    }
+}
