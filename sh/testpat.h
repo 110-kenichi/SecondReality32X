@@ -34,7 +34,8 @@ enum {
     TP_PIXSD   = 11,  /* in SDRAM (cached), then 32-bit copy */
     TP_PIXOC   = 12,  /* in on-chip RAM (cache in 2-way + 2 KB RAM mode),
                          then 32-bit copy */
-    TP_KINDS   = 13
+    TP_SLAVE32 = 13,  /* = K5 but by the slave alone (the master draws nothing) */
+    TP_KINDS   = 14
 };
 
 /* K8 / K9: CPU work done while the DMA runs (master only, FRT ticks):

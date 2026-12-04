@@ -153,7 +153,7 @@ static u32 render_solo(const split_params *p)
 {
     u32 total = 0;
     for (u32 k = 0; k < p->work; k++) {
-        u32 c = PAL_MASTER + ((p->phase + k) & 31);
+        u32 c = (p->kind == TP_SLAVE32 ? PAL_SLAVE : PAL_MASTER) + ((p->phase + k) & 31);
         u32 w = c * 0x01010101u;
         if (p->kind == TP_DMACOPY || p->kind == TP_DMAFILL) {
             total += dma_image(p->kind == TP_DMACOPY, c);   /* DMA time only */
@@ -165,7 +165,7 @@ static u32 render_solo(const split_params *p)
         } else {
             for (int y = 0; y < IMG_H; y++) {
                 volatile u32 *d = (volatile u32 *)IMG_LINE(y);
-                if (p->kind == TP_SOLO32) {
+                if (p->kind == TP_SOLO32 || p->kind == TP_SLAVE32) {
                     for (int i = 0; i < IMG_W / 4; i++)
                         d[i] = w;
                 } else {
@@ -189,6 +189,8 @@ u32 testpat_render(int cpu, const split_params *p)
     cache_mode(cpu, p->kind == TP_PIXOC);
     if (is_solo(p->kind))
         return cpu == CPU_MASTER ? render_solo(p) : 0;
+    if (p->kind == TP_SLAVE32)
+        return cpu == CPU_SLAVE ? render_solo(p) : 0;
 
     u16 prev = frt_read();
     for (int y = 0; y < IMG_H; y++) {
