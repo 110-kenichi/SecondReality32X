@@ -26,6 +26,7 @@ void s_main(void)
         p.work = sh->p.work;
         p.profile = sh->p.profile;
         p.phase = sh->p.phase;
+        p.kind = sh->p.kind;
 
         sh->s_ticks = testpat_render(CPU_SLAVE, &p);   /* render only, not the wait */
         sh->s_frame = f;

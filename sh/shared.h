@@ -24,13 +24,14 @@ typedef struct {
     u32 work;      /* test load: write passes per line (1..) */
     u32 profile;   /* test load shape: 0 flat, 1 bottom x4, 2 top x4 */
     u32 phase;     /* pattern animation */
+    u32 kind;      /* how a line is written (testpat.h TP_*) */
 } split_params;
 
 typedef struct {
     /* written by the master only */
     split_params p;
     u32 m_frame;            /* frame number; written last, after p */
-    u32 m_pad[16 - 8];
+    u32 m_pad[16 - 9];
     /* written by the slave only */
     u32 s_frame;            /* = m_frame when the slave finished its lines */
     u32 s_ticks;            /* slave render time, FRT ticks */

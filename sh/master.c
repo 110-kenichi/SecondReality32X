@@ -10,7 +10,9 @@
  *
  * Pad: A = band / interleave, Up/Down = band line or master lines per period,
  *      Left/Right = slave lines per period (band: band line by 1),
- *      B = load passes 1..8, C = load profile, START = text on/off.
+ *      B = load passes 1..8, C = load profile, START = line write kind
+ *      (K0 pattern, K1 fill 32-bit, K2 fill 32-bit x8 unrolled, K3 fill 8-bit,
+ *      K4 fill 16-bit; testpat.h).
  */
 #include "hw.h"
 #include "shared.h"
@@ -43,6 +45,9 @@ volatile vbl_state g_vbl;
 #ifndef DEF_PROFILE
 #define DEF_PROFILE 0
 #endif
+#ifndef DEF_KIND
+#define DEF_KIND TP_PATTERN
+#endif
 
 #define IL_MAX   32
 #define WORK_MAX 8
@@ -63,7 +68,7 @@ static void make_palette(void)
     video_set_palette(pal, 0, 80);
 }
 
-static void handle_input(split_params *p, u16 press, int *stats)
+static void handle_input(split_params *p, u16 press)
 {
     if (press & PAD_A)
         p->mode = p->mode == SPLIT_BAND ? SPLIT_INTERLEAVE : SPLIT_BAND;
@@ -87,7 +92,7 @@ static void handle_input(split_params *p, u16 press, int *stats)
     if (press & PAD_C)
         p->profile = (p->profile + 1) % 3;
     if (press & PAD_START)
-        *stats = !*stats;
+        p->kind = (p->kind + 1) % TP_KINDS;
 }
 
 static void publish(volatile shared_block *sh, const split_params *p, u32 frame)
@@ -99,11 +104,13 @@ static void publish(volatile shared_block *sh, const split_params *p, u32 frame)
     sh->p.work = p->work;
     sh->p.profile = p->profile;
     sh->p.phase = p->phase;
+    sh->p.kind = p->kind;
     sh->m_frame = frame;          /* last: the slave starts on this */
 }
 
 /* Text at 2x size (12x18 cells), three lines:
- *   I 1:1 W1 P0 V1           split, load passes, load profile, VBlanks/frame
+ *   I 1:1 W1 P0 K0 V1        split, load passes, load profile, write kind,
+ *                            VBlanks/frame
  *   M 009463 S 009470 F 011998   FRT ticks: master render, slave render,
  *                                one VBlank period
  *   M 079% S 079% TICK 1.39US    render time / VBlank period
@@ -127,6 +134,8 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
     q = text_udec(q, p->work, 0);
     q = text_str(q, " P");
     q = text_udec(q, p->profile, 0);
+    q = text_str(q, " K");
+    q = text_udec(q, p->kind, 0);
     q = text_str(q, " V");
     q = text_udec(q, vbls, 0);
     if (!video_is_ntsc())
@@ -154,10 +163,9 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
 int m_main(void)
 {
     volatile shared_block *sh = SHARED;
-    split_params p = { DEF_MODE, DEF_BAND, DEF_IL_M, DEF_IL_S, DEF_WORK, DEF_PROFILE, 0 };
+    split_params p = { DEF_MODE, DEF_BAND, DEF_IL_M, DEF_IL_S, DEF_WORK, DEF_PROFILE, 0, DEF_KIND };
     u32 frame = 0, m_ticks = 0, s_ticks = 0, vbl_ticks = 0, vbls = 0;
     u16 prev_pad = 0;
-    int stats = 1;
 
     frt_init();
     video_init();
@@ -170,7 +178,7 @@ int m_main(void)
 
     for (;;) {
         u16 pad = MARS_COMM8 & 0x00FF;
-        handle_input(&p, (u16)(pad & ~prev_pad), &stats);
+        handle_input(&p, (u16)(pad & ~prev_pad));
         prev_pad = pad;
         p.phase++;
 
@@ -181,8 +189,7 @@ int m_main(void)
         while (sh->s_frame != frame) ;
         s_ticks = sh->s_ticks;
 
-        if (stats)
-            draw_stats(&p, m_ticks, s_ticks, vbl_ticks, vbls);
+        draw_stats(&p, m_ticks, s_ticks, vbl_ticks, vbls);
 
         video_flip_request();
         video_flip_wait();

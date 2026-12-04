@@ -15,6 +15,16 @@ enum { CPU_MASTER = 0, CPU_SLAVE = 1 };
 #define PAL_MASTER  16
 #define PAL_SLAVE   48
 
+/* line write kinds (split_params.kind), START cycles them */
+enum {
+    TP_PATTERN = 0,   /* colour computed per pixel, 32-bit writes */
+    TP_FILL32  = 1,   /* one colour per line, one 32-bit write per loop */
+    TP_FILL32U = 2,   /* one colour per line, 8 x 32-bit writes per loop */
+    TP_FILL8   = 3,   /* one colour per line, 8-bit writes */
+    TP_FILL16  = 4,   /* one colour per line, 16-bit writes */
+    TP_KINDS   = 5
+};
+
 int  line_owner(const split_params *p, int y);
 /* returns the render time in FRT ticks (sum of per-line differences, so it
  * is correct past the 16-bit wrap of 91 ms) */
