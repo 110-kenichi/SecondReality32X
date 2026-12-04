@@ -1,36 +1,65 @@
 /*
- * 68000 main loop (first stage: no sound yet).
+ * 68000 main loop: music sequencer and pad.
  *
- * Every MD VBlank it publishes the VBlank counter, pad 1 and the console
- * version register to the SH2s through the COMM registers. The 68000 is the
- * only writer of these registers after start-up.
+ * - Plays MUSIC0 with the STMIK-compatible player (md/player.c) and keeps up
+ *   to QUEUE_TICKS tick records queued for the slave SH2 mixer (md/sound.c).
+ *   The mixer's sample clock sets the tempo; this loop only keeps the queue
+ *   filled.
+ * - Every MD VBlank it publishes pad 1 in COMM8.
  *
- * The loop runs from Work RAM so the 68000 does not hold the ROM bus while
- * the SH2s read ROM (section .ramcode is linked into .data by md/md.ld;
- * same advice as marsdev 32x-skeleton md_main.c).
+ * All 68000 code except start-up runs from Work RAM (md/md.ld) so the 68000
+ * does not hold the cartridge bus while the SH2s read ROM.
  */
-#include <stdint.h>
+#include "music.h"
+#include "sound_ipc.h"
 #include "common.h"
 
-static volatile uint16_t *const comm8  = (volatile uint16_t *)MARS_COMM8;
-static volatile uint16_t *const comm10 = (volatile uint16_t *)MARS_COMM10;
-static volatile uint32_t *const comm12 = (volatile uint32_t *)MARS_COMM12;
-static volatile uint16_t *const vdp_ctrl = (volatile uint16_t *)VDP_CTRL_PORT;
-static volatile uint8_t  *const io_version = (volatile uint8_t *)IO_VERSION;
+static volatile u16 *const comm8 = (volatile u16 *)MARS_COMM8;
+static volatile u16 *const vdp_ctrl = (volatile u16 *)VDP_CTRL_PORT;
 
-extern uint16_t read_pad1(void);
+extern u16 read_pad1(void);
 
-__attribute__((section(".ramcode"), noreturn))
+/* ROM data directory (common/sound_ipc.h), read through the 68000 window */
+static const u8 *rom(u32 offset)
+{
+    return (const u8 *)(MD_ROM_WINDOW + offset);
+}
+
+static void halt(u16 color)
+{
+    /* MD backdrop colour = error code (no other output on the 68000) */
+    *(volatile u32 *)VDP_CTRL_PORT = CRAM_ADDR_CMD;
+    *(volatile u16 *)VDP_DATA_PORT = color;
+    for (;;) ;
+}
+
+__attribute__((noreturn))
 void main(void)
 {
-    uint32_t vbl = 0;
-    *comm10 = *io_version;
+    const u32 *dir = (const u32 *)rom(DATA_BASE);
+    if (dir[0] != DATA_MAGIC || dir[1] <= DATA_MUSIC0)
+        halt(0x000E);                                   /* red */
+    const u8 *e = (const u8 *)&dir[2] + DATA_MUSIC0 * DIR_ENTRY_SIZE;
+    u32 song = *(const u32 *)e;
+    u8 pan = e[8];
+
+    if (!zinitmodule(rom(song)))
+        halt(0x00E0);                                   /* green */
+
+    sound_wait_ready();
+    zplaysong(0);
+    sound_start_song(song, pan);
+
+    u16 vblank = 0;
     for (;;) {
-        /* VDP status bit 3 = VBlank. Wait for its rising edge.
+        /* VDP status bit 3 = VBlank; pad 1 on its rising edge.
          * (68000 interrupts stay off, as in the skeleton.) */
-        while (*vdp_ctrl & 8) ;
-        while (!(*vdp_ctrl & 8)) ;
-        *comm8 = read_pad1();
-        *comm12 = ++vbl;
+        u16 vb = *vdp_ctrl & 8;
+        if (vb && !vblank)
+            *comm8 = read_pad1();
+        vblank = vb;
+
+        if (sound_queue_room())
+            sound_tick();
     }
 }

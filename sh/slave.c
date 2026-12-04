@@ -1,11 +1,14 @@
 /*
- * Slave SH2, stage 1: render the slave's lines of each frame the master
- * publishes, then report the frame number and the render time (shared.h).
+ * Slave SH2: the PWM mixer (sh/mixer.c, runs in the DMA / CMD interrupts)
+ * and the slave's share of drawing: render the slave's lines of each frame
+ * the master publishes, then report the frame number and the render time
+ * (shared.h).
  */
 #include "hw.h"
 #include "shared.h"
 #include "frt.h"
 #include "testpat.h"
+#include "mixer.h"
 
 void s_main(void)
 {
@@ -13,6 +16,7 @@ void s_main(void)
     u32 last = 0;
 
     frt_init();
+    mixer_init();
     for (;;) {
         u32 f;
         while ((f = sh->m_frame) == last) ;

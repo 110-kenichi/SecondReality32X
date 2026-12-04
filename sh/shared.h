@@ -34,8 +34,17 @@ typedef struct {
     u32 m_pad[16 - 9];
     /* written by the slave only */
     u32 s_frame;            /* = m_frame when the slave finished its lines */
-    u32 s_ticks;            /* slave render time, FRT ticks */
-    u32 s_pad[16 - 2];
+    u32 s_ticks;            /* slave render time, FRT ticks (includes the
+                               mixer interrupts that landed in it) */
+    /* sound (sh/mixer.c, slave DMA / CMD interrupts) */
+    u32 s_mix_ticks;        /* FRT ticks the last buffer's mix took */
+    u32 s_mix_max;          /* largest s_mix_ticks so far */
+    u32 s_mix_buffers;      /* buffers mixed */
+    u32 s_underruns;        /* tick records missing when the mixer needed one */
+    u32 s_ord_row;          /* as heard: np_ord << 16 | np_row << 8 | np_zplus */
+    u32 s_zinfo;            /* as heard: np_zinfo << 8 | playing */
+    u32 s_tick_count;       /* tick records played (np_zframe-like) */
+    u32 s_pad[16 - 9];
 } shared_block;
 
 extern shared_block g_shared;

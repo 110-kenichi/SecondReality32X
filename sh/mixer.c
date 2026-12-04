@@ -1,0 +1,302 @@
+/*
+ * Slave SH2: 8-voice S3M mixer into 32X PWM stereo (design doc option B).
+ *
+ * Data flow (protocol: common/sound_ipc.h, docs/sound.md):
+ *   68000 player --COMM packets + CMD interrupt--> cmd_irq: ring in SDRAM
+ *   dma_irq (DMA channel 1 end): start the next buffer, then mix one buffer,
+ *   taking tick records from the ring.
+ *
+ * Feeding the PWM: SH2 DMA channel 1, PWM DREQ, one long per stereo sample
+ * to the PWM left/right registers (d32xr marssound.c Mars_Sec_InitSoundDMA /
+ * S_Sec_DMA1Handler). Chosen over the PWM timer interrupt because the DMA
+ * moves the samples without the CPU: the CPU is needed once per buffer
+ * (368 samples) instead of once per sample or per few samples, so drawing
+ * on the slave is interrupted 60 times a second, not thousands. Mixing runs
+ * in the DMA interrupt, so it never waits for drawing; NBUF = 3 keeps two
+ * mixed buffers (2 frames) queued behind the one playing, which absorbs
+ * interrupt latency (e.g. a CMD packet being taken at the same moment).
+ *
+ * Mixing is the A1200 mixer (audio.c mix_range) per voice and side:
+ *   sample (s8) * gain (0..128), pos += step (16.16), loop / end test after
+ *   each sample. md/sound.c voice_advance models exactly these steps.
+ */
+#include "hw.h"
+#include "shared.h"
+#include "frt.h"
+#include "mixer.h"
+#include "sound_ipc.h"
+
+/* One buffer = 368 samples = 16.7 ms = 1.00 NTSC frame
+ * (22041.53 Hz / 59.92 Hz = 367.8). */
+#define BUF_SAMPLES 368
+#define NBUF        3
+
+/* PWM sample range (d32xr marssound.c:13-15 for this cycle setting:
+ * SAMPLE_MIN 2, SAMPLE_MAX 1032, SAMPLE_CENTER (MAX - MIN) / 2 = 515).
+ * Four voices per side at full scale: 4 * 128 * 128 = 65536, >> 7 = 512,
+ * so 515 +- 512 stays inside 2..1032 without clipping. */
+#define PWM_MIN     2
+#define PWM_MAX     1032
+#define PWM_CENTER  515
+#define MIX_SHIFT   7
+
+#define ROM_SH2     0x02000000UL    /* cached ROM; read only, so no coherency issue */
+
+typedef struct {
+    u16 hdr;
+    u16 w[4];
+} packet;
+
+#define RING_SIZE   256             /* (QUEUE_TICKS + 2) * 9 packets fit easily */
+static packet ring[RING_SIZE];
+static volatile u32 ring_head;      /* written by cmd_irq only */
+static volatile u32 ring_tail;      /* written by the mixer only */
+static u8 last_seq;
+
+typedef struct {
+    const s8 *data;
+    u32 pos, step;
+    u32 end;            /* (loop ? loop_end : length) << 16 */
+    u32 loop_pos;       /* loop_start << 16 */
+    u8 ins, gain, loop, active, ended, right;
+} voice;
+
+static voice vc[8];
+static u32 song;                    /* ROM offset of the SRM, 0 = none */
+static u32 tick_left;               /* samples left in the current tick */
+static u16 consumed;                /* tick records applied (COMM12) */
+static u32 pos_now, zinfo_now, ticks_now;
+
+static u32 buf[NBUF][BUF_SAMPLES] __attribute__((aligned(16)));
+static s32 acc[2][BUF_SAMPLES];
+static u32 buf_pos[NBUF], buf_zinfo[NBUF], buf_ticks[NBUF];
+static u32 playing_buf;
+
+static u32 rd32(u32 rom_ofs)
+{
+    return *(const u32 *)(ROM_SH2 + rom_ofs);
+}
+
+/* instrument header: SRM ModInstrument (48 bytes, A1200 mod.h) */
+static void set_instrument(voice *v, u8 ins)
+{
+    v->ins = ins;
+    v->data = 0;
+    if (!song || !ins)
+        return;
+    u32 hdr = song + rd32(song + 20) + 48u * (ins - 1);   /* instruments_off */
+    u8 flags = *(const u8 *)(ROM_SH2 + hdr + 29);
+    u32 length = rd32(hdr + 32), ls = rd32(hdr + 36), le = rd32(hdr + 40);
+    if (!length)
+        return;
+    /* A1200 player.c update_voice: loop = (flags & 1) && loop_end > loop_start */
+    v->loop = (flags & 1) && le > ls;
+    v->end = (v->loop ? le : length) << 16;
+    v->loop_pos = ls << 16;
+    v->data = (const s8 *)(ROM_SH2 + song + rd32(hdr + 44));
+}
+
+static void apply(const packet *p)
+{
+    u8 type = (p->hdr >> 4) & 0x0F;
+    if (type == PKT_START) {
+        song = (u32)p->w[0] << 16 | p->w[1];
+        for (int i = 0; i < 8; i++) {
+            vc[i].active = 0;
+            vc[i].ended = 0;
+            vc[i].right = (p->w[2] >> i) & 1;
+            set_instrument(&vc[i], 0);
+        }
+        tick_left = 0;
+    } else if (type == PKT_VOICE) {
+        voice *v = &vc[p->hdr & 7];
+        u8 ins = p->w[0] >> 8, flags = p->w[1] >> 8;
+        /* A1200 update_voice may change the instrument without restarting:
+         * the position carries on in the new sample */
+        if (ins != v->ins)
+            set_instrument(v, ins);
+        v->gain = (u8)p->w[0];
+        v->step = (u32)(p->w[1] & 0xFF) << 16 | p->w[2];
+        v->active = (flags & VF_ACTIVE) != 0;
+        if (flags & VF_TRIGGER) {
+            v->ended = 0;
+            v->pos = (u32)p->w[3] << 16;
+        } else if (flags & VF_SETPOS) {
+            v->pos = (u32)p->w[3] << 16;    /* "ended" stays (A1200 player.c) */
+        }
+    } else if (type == PKT_TICK) {
+        tick_left = p->w[0];
+        pos_now = (u32)p->w[1] << 16 | p->w[2];
+        zinfo_now = p->w[3];
+        if (p->w[3] & 1)
+            ticks_now++;
+        consumed++;
+        MARS_COMM(COMM_OFS_CONSUMED) = consumed;
+    }
+}
+
+/* Apply packets up to and including the next PKT_TICK. 0 = ran out first. */
+static int next_tick(void)
+{
+    while (ring_tail != ring_head) {
+        const packet *p = &ring[ring_tail & (RING_SIZE - 1)];
+        ring_tail++;
+        apply(p);
+        if (((p->hdr >> 4) & 0x0F) == PKT_TICK)
+            return 1;
+    }
+    return 0;
+}
+
+static void mix_voice(voice *v, s32 *out, u32 n)
+{
+    const s8 *d = v->data;
+    u32 pos = v->pos, step = v->step, end = v->end;
+    s32 g = v->gain;
+    for (u32 i = 0; i < n; i++) {
+        out[i] += d[pos >> 16] * g;
+        pos += step;
+        if (pos >= end) {
+            if (v->loop) {
+                pos = v->loop_pos;
+            } else {
+                v->ended = 1;
+                pos = 0;
+                break;
+            }
+        }
+    }
+    v->pos = pos;
+}
+
+static void mix_buffer(u32 b)
+{
+    volatile shared_block *sh = SHARED;
+    u32 *out = buf[b];
+    u32 done = 0;
+
+    buf_pos[b] = pos_now;
+    buf_zinfo[b] = zinfo_now;
+    buf_ticks[b] = ticks_now;
+
+    for (u32 i = 0; i < BUF_SAMPLES; i++)
+        acc[0][i] = acc[1][i] = 0;
+
+    while (done < BUF_SAMPLES) {
+        u32 n = BUF_SAMPLES - done;
+        if (!tick_left && !next_tick()) {
+            if (song)
+                sh->s_underruns++;          /* no record: keep the voices going */
+        } else if (tick_left < n) {
+            n = tick_left;
+        }
+        for (int i = 0; i < 8; i++) {
+            voice *v = &vc[i];
+            if (v->active && !v->ended && v->data)
+                mix_voice(v, &acc[v->right][done], n);
+        }
+        done += n;
+        if (tick_left)
+            tick_left -= n;
+    }
+
+    for (u32 i = 0; i < BUF_SAMPLES; i++) {
+        u32 l = (u32)(PWM_CENTER + (acc[0][i] >> MIX_SHIFT));
+        u32 r = (u32)(PWM_CENTER + (acc[1][i] >> MIX_SHIFT));
+        out[i] = l << 16 | r;
+    }
+}
+
+static void dma_start(u32 b)
+{
+    SH2_DMA_SAR1 = (u32)CACHE_THROUGH(buf[b]);
+    SH2_DMA_TCR1 = BUF_SAMPLES;             /* longs */
+    /* dest fixed, src increment, long, external request (PWM DREQ), DACK,
+     * interrupt at the end, enable (d32xr marssound.c:1211) */
+    SH2_DMA_CHCR1 = 0x18E5;
+}
+
+/* DMA channel 1 transfer end (sh/start.s slav_irq level 4) */
+void mixer_dma_irq(void)
+{
+    volatile shared_block *sh = SHARED;
+
+    (void)SH2_DMA_CHCR1;                    /* read TE, then clear it */
+    SH2_DMA_CHCR1 = 0;                      /* (d32xr marshw.c:1130) */
+
+    u32 done = playing_buf;
+    playing_buf = (playing_buf + 1) % NBUF;
+    dma_start(playing_buf);
+
+    /* as heard: the position at the start of the buffer now playing */
+    sh->s_ord_row = buf_pos[playing_buf];
+    sh->s_zinfo = buf_zinfo[playing_buf];
+    sh->s_tick_count = buf_ticks[playing_buf];
+
+    u16 t0 = frt_read();
+    mix_buffer(done);                       /* plays after the other two */
+    u32 dt = (u16)(frt_read() - t0);
+    sh->s_mix_ticks = dt;
+    if (dt > sh->s_mix_max)
+        sh->s_mix_max = dt;
+    sh->s_mix_buffers++;
+}
+
+/* CMD interrupt from the 68000: take one packet (sh/start.s slav_irq level 8,
+ * the interrupt is cleared there before this runs) */
+void mixer_cmd_irq(void)
+{
+    u16 hdr = MARS_COMM(COMM_OFS_HEADER);
+    u8 seq = hdr >> 8;
+    if (seq != last_seq) {
+        u32 h = ring_head;
+        if (h - ring_tail < RING_SIZE) {
+            packet *p = &ring[h & (RING_SIZE - 1)];
+            p->hdr = hdr;
+            for (int i = 0; i < 4; i++)
+                p->w[i] = MARS_COMM(COMM_OFS_PAYLOAD + 2 * i);
+            ring_head = h + 1;
+        }
+        last_seq = seq;
+    }
+    MARS_COMM(COMM_OFS_ACK) = SND_READY | seq;
+}
+
+void mixer_init(void)
+{
+    /* DMA channel 1 and its interrupt (d32xr marssound.c:1462-1467,
+     * marsnew.c:350-354: VCR1 = 66 is the vector of the "level 4 & 5"
+     * slot, IPRA DMAC priority 4) */
+    SH2_DMA_SAR1 = 0;
+    SH2_DMA_DAR1 = MARS_PWM_STEREO_ADDR;
+    SH2_DMA_TCR1 = 0;
+    SH2_DMA_CHCR1 = 0;
+    SH2_DMA_DRCR1 = 0;
+    SH2_DMA_DMAOR = 1;
+    SH2_DMA_VCR1 = 66;
+    SH2_INT_IPRA = (SH2_INT_IPRA & 0xF0FF) | 0x0400;
+
+    /* PWM (d32xr marshw.c:318-345 Mars_InitPWM) */
+    MARS_PWM_MONO = 1;
+    MARS_PWM_MONO = 1;
+    MARS_PWM_MONO = 1;
+    MARS_PWM_CYCLE = PWM_CYCLE_REG;
+    MARS_PWM_CTRL = 0x0185;     /* TM = 1, RTP (DREQ), right -> R, left -> L */
+    /* ramp from the minimum to the centre to avoid a click on real hardware
+     * (same loop as Mars_InitPWM: about 2 s) */
+    for (u32 s = PWM_MIN; s < PWM_CENTER; s++) {
+        for (u32 k = 0; k < (22050u * 2) / (PWM_CENTER - PWM_MIN); k++) {
+            while (MARS_PWM_MONO & 0x8000) ;
+            MARS_PWM_MONO = (u16)s;
+        }
+    }
+
+    for (u32 b = 0; b < NBUF; b++)
+        mix_buffer(b);                      /* silence until the first song */
+    playing_buf = 0;
+    dma_start(0);
+
+    MARS_COMM(COMM_OFS_CONSUMED) = 0;
+    MARS_INTMASK_LO = MARS_INT_CMD;
+    MARS_COMM(COMM_OFS_ACK) = SND_READY;    /* seq 0: the 68000 may send */
+}

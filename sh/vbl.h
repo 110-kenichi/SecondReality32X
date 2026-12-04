@@ -23,8 +23,6 @@ typedef struct {
 
 extern volatile vbl_state g_vbl;
 
-/* 32X interrupt mask (low byte of 0x20004000, per CPU): V = bit 3 */
-#define MARS_INT_V   0x08
-#define MARS_INTMASK_LO (*(volatile u8 *)0x20004001)
+/* MARS_INTMASK_LO / MARS_INT_V: sh/hw.h */
 
 #endif

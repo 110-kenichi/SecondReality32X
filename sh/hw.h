@@ -20,9 +20,21 @@ typedef signed long s32;
 #define MARS_REG32(off)    (*(volatile u32 *)(0x20004000 + (off)))
 
 #define MARS_SYS_INTMSK    MARS_REG16(0x00)   /* bit 15 FM: SH2 owns the VDP */
+/* COMM registers: who writes which is in common/sound_ipc.h */
+#define MARS_COMM(ofs)     MARS_REG16(0x20 + (ofs))
 #define MARS_COMM8         MARS_REG16(0x28)   /* pad 1 (written by 68000) */
-#define MARS_COMM10        MARS_REG16(0x2A)   /* MD IO version (written by 68000) */
-#define MARS_COMM12        MARS_REG32(0x2C)   /* VBlank counter (written by 68000) */
+
+/* 32X interrupt mask (low byte of 0x20004000, separate per CPU):
+ * V = 0x08 (master, sh/vbl.h), CMD = 0x02 (d32xr crt0.s:851 "cmd enabled") */
+#define MARS_INTMASK_LO    (*(volatile u8 *)0x20004001)
+#define MARS_INT_V         0x08
+#define MARS_INT_CMD       0x02
+
+/* PWM (marsdev 32x-skeleton mars.h; use: d32xr marshw.c Mars_InitPWM) */
+#define MARS_PWM_CTRL      MARS_REG16(0x30)
+#define MARS_PWM_CYCLE     MARS_REG16(0x32)
+#define MARS_PWM_STEREO_ADDR 0x20004034    /* long write = left (0x34), right (0x36) */
+#define MARS_PWM_MONO      MARS_REG16(0x38)   /* bit 15 on read: FIFO full */
 
 #define MARS_VDP_DISPMODE  MARS_REG16(0x100)
 #define MARS_VDP_FBCTL     MARS_REG16(0x10A)
@@ -43,6 +55,17 @@ typedef signed long s32;
 #define SH2_FRT_FRCH       (*(volatile u8 *)0xFFFFFE12)
 #define SH2_FRT_FRCL       (*(volatile u8 *)0xFFFFFE13)
 #define SH2_FRT_TCR        (*(volatile u8 *)0xFFFFFE16)
+
+/* SH7604 DMA controller channel 1 and interrupt priority
+ * (marsdev 32x-skeleton mars.h) */
+#define SH2_DMA_SAR1       (*(volatile u32 *)0xFFFFFF90)
+#define SH2_DMA_DAR1       (*(volatile u32 *)0xFFFFFF94)
+#define SH2_DMA_TCR1       (*(volatile u32 *)0xFFFFFF98)
+#define SH2_DMA_CHCR1      (*(volatile u32 *)0xFFFFFF9C)
+#define SH2_DMA_VCR1       (*(volatile u32 *)0xFFFFFFA8)
+#define SH2_DMA_DRCR1      (*(volatile u8 *)0xFFFFFE72)
+#define SH2_DMA_DMAOR      (*(volatile u32 *)0xFFFFFFB0)
+#define SH2_INT_IPRA       (*(volatile u16 *)0xFFFFFEE2)
 
 /* pad bits (md/start.s read_pad1) */
 #define PAD_UP     0x0001

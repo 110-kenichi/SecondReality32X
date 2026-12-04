@@ -114,6 +114,10 @@ static void publish(volatile shared_block *sh, const split_params *p, u32 frame)
  *   M 009463 S 009470 F 011998   FRT ticks: master render, slave render,
  *                                one VBlank period
  *   M 079% S 079% TICK 1.39US    render time / VBlank period
+ *   MIX 001234 010% MAX 001300   slave PWM mix of one buffer (368 samples =
+ *                                1 frame): last, / VBlank period, largest
+ *   O 00 R 00 Z 00 U 0           music as heard: order, row, Z info,
+ *                                tick records the mixer was missing
  */
 static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
                        u32 vbl_ticks, u32 vbls)
@@ -158,6 +162,27 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
         q = text_str(q, "% TICK 1.39US");
         text_draw(4, 2 + 2 * TEXT_CH, buf);
     }
+
+    volatile shared_block *sh = SHARED;
+    u32 mix = sh->s_mix_ticks;
+    q = text_str(buf, "MIX ");
+    q = text_udec(q, mix, 6);
+    q = text_str(q, " ");
+    q = text_udec(q, vbl_ticks ? mix * 100 / vbl_ticks : 0, 3);
+    q = text_str(q, "% MAX ");
+    q = text_udec(q, sh->s_mix_max, 6);
+    text_draw(4, 2 + 3 * TEXT_CH, buf);
+
+    u32 pos = sh->s_ord_row;
+    q = text_str(buf, "O ");
+    q = text_udec(q, pos >> 16, 2);
+    q = text_str(q, " R ");
+    q = text_udec(q, (pos >> 8) & 0xFF, 2);
+    q = text_str(q, " Z ");
+    q = text_udec(q, sh->s_zinfo >> 8, 2);
+    q = text_str(q, " U ");
+    q = text_udec(q, sh->s_underruns, 0);
+    text_draw(4, 2 + 4 * TEXT_CH, buf);
 }
 
 int m_main(void)

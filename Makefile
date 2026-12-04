@@ -19,11 +19,11 @@ PYTHON ?= python3
 B      ?= build
 TARGET  = $(B)/sr32x.32x
 
-MDCFLAGS  = -m68000 -O2 -fomit-frame-pointer -Wall -Wextra -std=c99 -ffreestanding -MMD -MP
+MDCFLAGS  = -m68000 -O2 -Icommon -fomit-frame-pointer -Wall -Wextra -std=c99 -ffreestanding -MMD -MP
 MDASFLAGS = -x assembler-with-cpp -Imd -m68000 -Wa,--register-prefix-optional
 MDLDFLAGS = -T md/md.ld -nostdlib -Wl,--no-warn-rwx-segments
 
-SHCFLAGS  = -m2 -mb -O2 -fomit-frame-pointer -Wall -Wextra -std=c99 -ffreestanding -MMD -MP $(DEFS)
+SHCFLAGS  = -m2 -mb -O2 -Icommon -fomit-frame-pointer -Wall -Wextra -std=c99 -ffreestanding -MMD -MP $(DEFS)
 SHASFLAGS = --small -I$(B)
 SHLDFLAGS = -T sh/sh.ld -nostdlib -Wl,--no-warn-rwx-segments
 SHLIBS    = -lgcc
@@ -66,8 +66,12 @@ $(B)/sr32x.elf: $(SHOBJS) sh/sh.ld
 $(B)/sr32x.bin: $(B)/sr32x.elf
 	$(SHOBJC) -O binary $< $@
 
-$(TARGET): $(B)/sr32x.bin tools/fixrom.py
-	$(PYTHON) tools/fixrom.py $< $@
+# ---- ROM data area (common/sound_ipc.h DATA_BASE) ----
+$(B)/data.bin: tools/make_data.py tools/s3m_convert.py assets/music/MUSIC0.S3M
+	$(PYTHON) tools/make_data.py $@ $(B)/datawork
+
+$(TARGET): $(B)/sr32x.bin $(B)/data.bin tools/fixrom.py
+	$(PYTHON) tools/fixrom.py $(B)/sr32x.bin $(B)/data.bin $@
 
 clean:
 	rm -rf $(B)

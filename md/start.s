@@ -162,7 +162,8 @@ _start:
 
 		move.b	#0,(0xA15107)			/* clear RV - allow SH2 to access ROM */
 		move.w	#0,(JoypadState)		/* controller 1 (COMM8) */
-		move.l	#0,(VBlankCounter)		/* clear the vblank count */
+		move.l	#0,(SoundSlaveRegs)		/* COMM12/14 = 0: sound link not ready yet
+										   (before the SH2s run; the slave owns them after) */
 	0:
 		cmp.l	#0x4D5F4F4B,(MARS_COMM0)	/* M_OK */
 		bne.s	0b							/* wait for master ok */
@@ -250,13 +251,8 @@ get_input:
 		move.b	(a0),d2
 		rts
 
+/* 68000 interrupts stay off. These must not write COMM12/14: they belong to
+   the slave SH2 (common/sound_ipc.h). */
 _vblank:
-		move.l	d0,-(sp)
-
-		move.l	(VBlankCounter),d0
-		addq.l	#1,d0
-		move.l	d0,(VBlankCounter)	/* increment the vblank count */
-
-		move.l	(sp)+,d0
 _hblank:
 		rte

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Build the ROM data area (build/data.bin) placed at DATA_BASE by fixrom.py.
+
+usage: make_data.py <out data.bin> <work dir>
+
+Layout (common/sound_ipc.h): 'SRD1', u32 count, then per entry
+u32 rom offset, u32 size, u8 pan mask, 3 pad bytes; then the files.
+
+MUSIC0
+- source: assets/music/MUSIC0.S3M = reference/SecondReality/MAIN/MUSIC0.S3M
+  (the module of the original demo, order list with its 0xFE / 0xFF entries)
+- initial tempo patched to 120 as the original does after loading:
+  MAIN/STARTMUS.C:257  module[50]=0x78;  (S3M header byte 0x32 = initial tempo)
+- converted with tools/s3m_convert.py (copied from SecondReality-A1200)
+- pan mask from the S3M channel settings (header 0x40 + channel):
+  ST3 settings 0..7 = left, 8..15 = right
+"""
+import os
+import struct
+import subprocess
+import sys
+
+DATA_BASE = 0x00040000        # common/sound_ipc.h
+MD_ROM_LIMIT = 0x00080000     # 68000 fixed window: ROM 0..512K
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+
+out_path, work = sys.argv[1], sys.argv[2]
+os.makedirs(work, exist_ok=True)
+
+
+def convert_music(name, src, tempo_patch):
+    s3m = bytearray(open(os.path.join(ROOT, src), 'rb').read())
+    assert s3m[0x2C:0x30] == b'SCRM', src
+    if tempo_patch is not None:
+        s3m[0x32] = tempo_patch
+    tmp = os.path.join(work, name + '.s3m')
+    srm = os.path.join(work, name + '.srm')
+    open(tmp, 'wb').write(s3m)
+    subprocess.run([sys.executable, os.path.join(HERE, 's3m_convert.py'), tmp, srm],
+                   check=True, stdout=subprocess.DEVNULL)
+    data = open(srm, 'rb').read()
+    os.remove(tmp)
+    os.remove(srm)
+    pan = 0
+    for ch in range(8):
+        setting = s3m[0x40 + ch]
+        assert setting < 16, f'{name}: channel {ch} setting {setting:#x} is not L1..R8'
+        if setting >= 8:
+            pan |= 1 << ch
+    # SRM header (big-endian): samples_off at +28; every instrument length must
+    # stay below 65536 so 16.16 positions do not overflow (A1200 MixVoice.pos)
+    (magic, nord, nins, npat, nch, speed, tempo, mvol, _pad,
+     o_ord, o_ins, o_pat, o_smp) = struct.unpack_from('>IHHHBBBBHIIII', data, 0)
+    assert magic == 0x53524D31
+    for i in range(nins):
+        length = struct.unpack_from('>L', data, o_ins + 48 * i + 32)[0]
+        assert length < 65536, f'{name}: instrument {i} length {length}'
+    print(f'{name}: {len(data)} bytes, orders {nord}, instruments {nins}, '
+          f'patterns {npat}, speed {speed}, tempo {tempo}, pan mask {pan:#04x}')
+    return data, pan, o_smp
+
+
+entries = [
+    convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # DATA_MUSIC0
+]
+
+head = 8 + 12 * len(entries)
+first = (head + 15) & ~15          # files start 16-byte aligned
+body = bytearray()
+dir_ = bytearray(struct.pack('>II', 0x53524431, len(entries)))
+for data, pan, read_end in entries:
+    rom = DATA_BASE + first + len(body)
+    # everything before the samples is read by the 68000 through its fixed window
+    assert rom + read_end <= MD_ROM_LIMIT, 'song header/patterns beyond the 68000 window'
+    dir_ += struct.pack('>IIB3x', rom, len(data), pan)
+    body += data + b'\0' * ((-len(data)) % 16)
+out = dir_ + b'\0' * (first - head) + body
+open(out_path, 'wb').write(out)
+print(f'{out_path}: {len(out)} bytes at ROM {DATA_BASE:#x}')

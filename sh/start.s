@@ -571,10 +571,50 @@ slav_irq:
 		bt      slav_cmd_irq
 		cmp/eq  #0x38,r0
 		bt      slav_vres_irq
+		cmp/eq  #0x10,r0
+		bt      slav_dma_irq    /* level 4: DMA channel 1 end (VCR1 = 66, sh/mixer.c) */
 
 		mov.l   @r15+,r0
 		rte
 		nop
+
+! Call a C handler from an interrupt: r0 = function, the interrupted r0 is
+! already on the stack. Saves what the C ABI lets the callee change.
+slav_call_c:
+		mov.l   r1,@-r15
+		mov.l   r2,@-r15
+		mov.l   r3,@-r15
+		mov.l   r4,@-r15
+		mov.l   r5,@-r15
+		mov.l   r6,@-r15
+		mov.l   r7,@-r15
+		sts.l   pr,@-r15
+		sts.l   mach,@-r15
+		sts.l   macl,@-r15
+		jsr     @r0
+		nop
+		lds.l   @r15+,macl
+		lds.l   @r15+,mach
+		lds.l   @r15+,pr
+		mov.l   @r15+,r7
+		mov.l   @r15+,r6
+		mov.l   @r15+,r5
+		mov.l   @r15+,r4
+		mov.l   @r15+,r3
+		mov.l   @r15+,r2
+		mov.l   @r15+,r1
+		mov.l   @r15+,r0
+		rte
+		nop
+
+slav_dma_irq:
+		mov.l   sdi_handler,r0
+		bra     slav_call_c
+		nop
+
+		.align  2
+sdi_handler:
+		.long   _mixer_dma_irq
 
 slav_v_irq:
 		mov.l   r1,@-r15
@@ -628,16 +668,17 @@ slav_cmd_irq:
 		nop
 		nop
 
-		! handle CMD IRQ
-
+		! handle CMD IRQ: a packet from the 68000 (sh/mixer.c)
 		mov.l   @r15+,r1
-		mov.l   @r15+,r0
-		rte
+		mov.l   sci_handler,r0
+		bra     slav_call_c
 		nop
 
 		.align  2
 sci_mars_adapter:
 		.long   0x20004000
+sci_handler:
+		.long   _mixer_cmd_irq
 
 slav_pwm_irq:
 		mov.l   r1,@-r15
