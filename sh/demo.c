@@ -19,6 +19,7 @@ int test_main(void);
 static const part_def parts[PART_COUNT] = {
     [PART_BEGLOGO] = { "BEGLOGO", beglogo_init, beglogo_frame },
     [PART_ENDLOGO] = { "ENDLOGO", endlogo_init, endlogo_frame },
+    [PART_ENDSCRL] = { "ENDSCRL", endscrl_init, endscrl_frame },
 };
 static const u8 run_order[] = PART_RUN_ORDER_INIT;
 

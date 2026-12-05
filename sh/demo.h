@@ -45,5 +45,7 @@ void beglogo_init(void);
 int beglogo_frame(u32 steps70);
 void endlogo_init(void);
 int endlogo_frame(u32 steps70);
+void endscrl_init(void);
+int endscrl_frame(u32 steps70);
 
 #endif

@@ -105,10 +105,25 @@ def convert_picture_400(name, src):
     return pal + pix, 0, None          # read by the SH2 only
 
 
+def raw_file(name, src, size=None, nul=False):
+    """A file used as it is by the SH2 (size checked when given)."""
+    data = open(os.path.join(ROOT, src), 'rb').read()
+    assert size is None or len(data) == size, (name, len(data))
+    print(f'{name}: {len(data)} bytes')
+    return data + (b'\0' if nul else b''), 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
     convert_picture_400('endpic', 'assets/images/END_PIC.UH'),  # 2 sh/part_endlogo.c (END/PIC.UH)
+    # 3, 4 sh/part_endscrl.c: final font 25 x 1550, values 0..3 (C++ version
+    # Parts/ENDSCRL/ENDSCRL_MAIN_Data.cpp endscrl_font, Unlicense; same bytes as
+    # the A1200 port's assets/endscrl/endscrl_font.bin, checked 2026-12-05) and
+    # the text reference/SecondReality/MAIN/DATA/ENDSCROL.TXT (read by
+    # ENDSCRL.EXE at run time, MAIN.C:101; the buffer after it is 0, MAIN.C:52)
+    raw_file('endfont', 'assets/endscrl/endscrl_font.bin', 25 * 1550),
+    raw_file('endtext', 'assets/endscrl/endscrol.txt', nul=True),
 ]
 
 head = 8 + 12 * len(entries)
