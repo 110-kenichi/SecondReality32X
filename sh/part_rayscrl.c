@@ -305,8 +305,7 @@ int rayscrl_frame(u32 steps70)
     q = text_str(q, "W"); q = text_udec(q, (u16)(tw - t0), 5);
     q = text_str(q, " R"); q = text_udec(q, (u16)(t1 - tw), 5);
     q = text_str(q, " S"); q = text_udec(q, (u16)(t2 - t1), 5);
-    q = text_str(q, " X"); q = text_udec(q, smax, 5);
-    text_draw(4, 2, buf);
+    text_draw(4, 2, buf);   /* 26 characters a line: X on the third line */
     /* phase, music order:row, musplus + 32, fade step */
     q = buf;
     q = text_str(q, "P"); q = text_udec(q, (u32)phase, 1);
@@ -316,7 +315,8 @@ int rayscrl_frame(u32 steps70)
     q = text_str(q, " F"); q = text_udec(q, fp, 2);
     text_draw(4, 12, buf);
     q = buf;
-    q = text_str(q, "C"); q = text_udec(q, n_log_last, 5);
+    q = text_str(q, "X"); q = text_udec(q, smax, 5);
+    q = text_str(q, " C"); q = text_udec(q, n_log_last, 5);
     text_draw(4, 22, buf);
 #endif
     demo_dac_upload();
