@@ -227,7 +227,11 @@ static void split_post(u32 kind, u32 a, const void *b, u32 n)
     jtag = (job_next() & 0xFFFF) << 16;
     CUR(cur_lo) = jtag;
     CUR(cur_hi) = jtag | n;
+#ifndef MNT_ONE_CPU     /* measurement build: the master does every unit */
     job_post(kind, a, b);
+#else
+    (void)kind; (void)a; (void)b;
+#endif
 }
 #define ENTU   ((volatile u32 *)CACHE_THROUGH(ent))
 static u8 ran;                  /* bits: lists that had their first pass */
