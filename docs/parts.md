@@ -17,7 +17,7 @@ MUSIC1 をオーダー 0 から、U2.ASM:806-821) を作ってから。
 | 4 | (曲切り替え) | MUSIC1 を ROM へ、マスター → 68000 の曲指定。**済み** (docs/sound.md) |
 | 5 | MINVBALL | 512 ドット。**済み・実機確認済み (2026-12-05)** (`sh/part_minvball.c`、`-DSTART_PART=11`)。床は VDP フィル、ドットはバイト書き込み (疎なので 32bit 詰めは不要)。ares の計測 (`-DPART_PROF`): 計算 約 1900、床 約 1640、ドット 約 3290 FRT カウント (1 VBlank = 12000) |
 | 6 | TUNNELI | ドット + 表。**済み・実機確認済み (2026-12-05)** (`sh/part_tunneli.c`、`-DSTART_PART=5`)。毎フレーム VDP フィルで消して描き直し。パート間の読み込み時間は原作ソースに無いので入れていない |
-| 7 | RAYSCRL / MNTSCRL | オフセットリストで背景を書き換えるだけ。MNTSCRL **済み・実機確認済み (2026-12-05、毎フレーム更新)** (`sh/part_mntscrl.c`、`-DSTART_PART=8`)。配置表は開始時に SDRAM の表へ (ROM を描画中に読むと 1 秒 1 回まで落ちた)。書いた画素を記録して、フリップ後にもう一方のバッファへ写す |
+| 7 | RAYSCRL / MNTSCRL | RAYSCRL **済み** (`sh/part_rayscrl.c`、`-DSTART_PART=12`)、表は開始時に SDRAM へ。オフセットリストで背景を書き換えるだけ。MNTSCRL **済み・実機確認済み (2026-12-05、毎フレーム更新)** (`sh/part_mntscrl.c`、`-DSTART_PART=8`)。配置表は開始時に SDRAM の表へ (ROM を描画中に読むと 1 秒 1 回まで落ちた)。書いた画素を記録して、フリップ後にもう一方のバッファへ写す |
 | 8 | PAM | FLI デコード (ROM 335 KB) |
 | 9 | ALKU | 400 ライン、テキストのフェード + 横スクロール |
 | 10 | LNS&ZOOM / PLZPART / 3DSINFLD | ピクセル演算の重いもの |

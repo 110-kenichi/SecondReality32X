@@ -52,6 +52,8 @@ void tunneli_init(void);
 int tunneli_frame(u32 steps70);
 void mntscrl_init(void);
 int mntscrl_frame(u32 steps70);
+void rayscrl_init(void);
+int rayscrl_frame(u32 steps70);
 void minvball_init(void);
 int minvball_frame(u32 steps70);
 void endscrl_init(void);

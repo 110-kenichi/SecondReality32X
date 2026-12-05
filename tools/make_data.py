@@ -202,6 +202,15 @@ entries = [
     le_words('posi1', 'assets/forest/POS1.DAT', 25088 // 2),
     le_words('posi2', 'assets/forest/POS2.DAT', 25064 // 2),
     le_words('posi3', 'assets/forest/POS3.DAT', 25114 // 2),
+    # 14..18 sh/part_rayscrl.c: reference/SecondReality/WATER (DEMO.PAS =
+    # RAYSCRL.EXE, MAKEOB.BAT / BKR.PAS / MIEK.PAS / T1..T3.PAS); the same
+    # bytes as the C++ version's Parts/WATER/Water_Data.cpp (checked
+    # 2026-12-05). MIEKKA.SCI: palette + the 400 x 34 text (DEMO.PAS:108-109)
+    clx_part('bkg', 'assets/water/BKG.CLX', 10, 778, 768, 64000),
+    clx_part('miekka', 'assets/water/MIEKKA.SCI', 10, 778, 768, 400 * 34),
+    le_words('wat1', 'assets/water/WAT1.DAT', 23096 // 2),
+    le_words('wat2', 'assets/water/WAT2.DAT', 23034 // 2),
+    le_words('wat3', 'assets/water/WAT3.DAT', 27818 // 2),
 ]
 
 head = 8 + 12 * len(entries)

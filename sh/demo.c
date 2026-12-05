@@ -21,6 +21,7 @@ static const part_def parts[PART_COUNT] = {
     [PART_TUNNELI]  = { "TUNNELI",  tunneli_init,  tunneli_frame },
     [PART_MNTSCRL]  = { "MNTSCRL",  mntscrl_init,  mntscrl_frame },
     [PART_MINVBALL] = { "MINVBALL", minvball_init, minvball_frame },
+    [PART_RAYSCRL]  = { "RAYSCRL",  rayscrl_init,  rayscrl_frame },
     [PART_ENDLOGO] = { "ENDLOGO", endlogo_init, endlogo_frame },
     [PART_ENDSCRL] = { "ENDSCRL", endscrl_init, endscrl_frame },
 };
