@@ -27,12 +27,14 @@ void s_main(void)
         if (j != last_job) {                /* a part's job (sh/job.h) */
             u32 kind = sh->m_job_kind, a = sh->m_job_a;
             const void *b = (const void *)sh->m_job_b;
+            u32 m0 = mixer_ticks_sum;
             u16 t0 = frt_read();
             if (kind == JOB_PURGE)
                 SH2_CCR = 0x11;             /* purge, cache on (start.s) */
             else if (kind == JOB_MNT_SCR || kind == JOB_MNT_REPLAY)
                 mntscrl_slave(kind, a, b);
             sh->s_job_ticks = (u16)(frt_read() - t0);
+            sh->s_job_mix = mixer_ticks_sum - m0;  /* of it, the mixer */
             last_job = j;
             sh->s_job_done = j;
             continue;

@@ -76,6 +76,7 @@ static u32 playing_buf;
  * timings taken on this machine at start-up; ~0 = always cached. */
 static u32 ct_step = ~0u;
 static volatile u32 cmd_count;      /* CMD interrupts taken (for the MAX line) */
+volatile u32 mixer_ticks_sum;
 static u32 mixed_voices;            /* bit i: voice i was mixed in mix_buffer */
 
 static u32 rd32(u32 rom_ofs)
@@ -247,6 +248,7 @@ void mixer_dma_irq(void)
     mix_buffer(done);                       /* plays after the other two */
     u32 dt = (u16)(frt_read() - t0);
     sh->s_mix_ticks = dt;
+    mixer_ticks_sum += dt;
     if (dt > sh->s_mix_max) {               /* where the worst buffer was */
         sh->s_mix_max = dt;
         sh->s_max_buffer = sh->s_mix_buffers;

@@ -19,6 +19,11 @@ void job_wait(void)
     while (sh->s_job_done != seq) ;
 }
 
+u32 job_slave_mix(void)
+{
+    return SHARED->s_job_mix;
+}
+
 u32 job_slave_ticks(void)
 {
     return SHARED->s_job_ticks;

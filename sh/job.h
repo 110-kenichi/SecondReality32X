@@ -19,5 +19,6 @@ enum {
 void job_post(u32 kind, u32 a, const void *b);
 void job_wait(void);
 u32  job_slave_ticks(void);     /* FRT counts the slave's last job took */
+u32  job_slave_mix(void);       /* ... of them, in the mixer interrupt */
 
 #endif

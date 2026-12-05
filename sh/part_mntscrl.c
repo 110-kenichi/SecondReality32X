@@ -94,6 +94,7 @@
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
+#include "shared.h"
 #endif
 
 #define DATA_HILLBACK 9         /* palette 768 + pixels 64000 */
@@ -163,6 +164,9 @@ static u16 t_scr, n_scr_chg;    /* the last scr: FRT counts, pixels changed
                                  * (the master's half) */
 static u16 t_mark;              /* the last marking of changed pixels */
 static u16 t_own;               /* the master's own half of the last scr */
+static u32 s_chg;               /* entries the slave changed in its last scr
+                                 * half (written by the slave; the master
+                                 * reads it cache-through) */
 #endif
 #define NFP (FONT_W * FONT_H)   /* font pixels */
 #ifndef LOAD_BE32               /* the SH2 is big-endian (a host test sets it) */
@@ -251,10 +255,16 @@ static RAMCODE void replay_half(int cpu)
  * window (cache-through) */
 RAMCODE void mntscrl_slave(u32 kind, u32 a, const void *b)
 {
-    if (kind == JOB_MNT_SCR)
+    if (kind == JOB_MNT_SCR) {
+#ifdef PART_PROF
+        u32 n0 = wl[1].n;
+#endif
         scr_half(1, a & 0xFF, (const u8 *)b,
                  (const volatile u32 *)CACHE_THROUGH(chgb), (a >> 8) & 1);
-    else if (kind == JOB_MNT_REPLAY)
+#ifdef PART_PROF
+        s_chg = wl[1].n - n0;
+#endif
+    } else if (kind == JOB_MNT_REPLAY)
         replay_half(1);
 }
 
@@ -540,6 +550,14 @@ int mntscrl_frame(u32 steps70)
     q = text_str(q, " P"); q = text_udec(q, t_own, 5);
     q = text_str(q, " Z"); q = text_udec(q, nw_split, 3);
     text_draw(4, 2 + 3 * TEXT_CH, buf);
+    /* I the mixer interrupt's share of V (V - I is the slave's own work),
+     * L entries the slave changed in it (K is the master's), A the last
+     * mix of one buffer (sh/mixer.c) */
+    q = buf;
+    q = text_str(q, "I"); q = text_udec(q, job_slave_mix(), 5);
+    q = text_str(q, " L"); q = text_udec(q, *(volatile u32 *)CACHE_THROUGH(&s_chg), 5);
+    q = text_str(q, " A"); q = text_udec(q, SHARED->s_mix_ticks, 5);
+    text_draw(4, 2 + 4 * TEXT_CH, buf);
 #endif
     demo_dac_upload();
 #ifdef PART_PROF
