@@ -172,6 +172,11 @@ Second Reality (Future Crew, 1993) をメガドライブ + 32X へ移植する�
   フェード (row 16〜35) の後、無音の order 14 の中。BEGLOGO 単独開始の曲位置は
   order 14 (ユーザー決定 2026-12-05「1で良い」、C++ 版 main.cpp:82 と同じ。原作からの計算
   13:21、A1200 版 13)。13 から始めると、音量の大きいところでブツっと切れていた (実機報告)。
+- **単独開始の曲位置は C++ 版の表** (main.cpp:79-101、`common/parts.h`)。ユーザー決定
+  2026-12-05「C++版の表にすべて揃えてよい」。以前の A1200 版の表では MINVBALL が
+  MUSIC1 order 64 から始まり、order 67 の区切りの手前で終わって止まって見えた。
+  途中開始では order 0 から開始位置までの speed / tempo を引き継ぐ (`zcarrystate`、
+  restartmus には使わない)。
 - 仕組み・受け渡し・数値の出典は `docs/sound.md`。
 - テンポは出力サンプル数で数える (1 tick = 2.5/tempo 秒)。VBlank に結び付けない。
 - 曲データは原作の S3M を `tools/make_data.py` で変換し、ROM の 0x40000 に置く。
