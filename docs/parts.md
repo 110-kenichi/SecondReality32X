@@ -13,7 +13,7 @@ MUSIC1 をオーダー 0 から、U2.ASM:806-821) を作ってから。
 |---|---|---|
 | 1 | BEGLOGO | 静止画 + パレットフェード。**済み** (`sh/part_beglogo.c`) |
 | 2 | ENDLOGO | 静止画のフラッシュ / フェード + 音楽マーカー待ち。**済み** (`sh/part_endlogo.c`、`make DEFS=-DSTART_PART=16` で単体確認) |
-| 3 | ENDSCRL | 縦スクロール。**済み** (`sh/part_endscrl.c`)。横は 2 ドットの平均、縦は 2 行の明るい方 (案 A を実機確認後に変更、2026-12-05)。`-DSTART_PART=17` |
+| 3 | ENDSCRL | 縦スクロール。**済み** (`sh/part_endscrl.c`)。縦横とも 2x2 の平均 (フィルタ縮小、2026-12-05 ユーザー指示)。`-DSTART_PART=17` |
 | 4 | (曲切り替え) | MUSIC1 を ROM へ、マスター → 68000 の曲指定 |
 | 5 | MINVBALL | 512 ドット。ピクセル系の最初 (4 ピクセル 32bit 詰めの土台) |
 | 6 | TUNNELI | ドット + 表 |

@@ -10,16 +10,16 @@
  * The original screen is 640x400, 16 colours, colours 1..3 grey 20/40/60
  * (MAIN.C:21-41; the font uses values 0..3 only). The 32X shows 320 pixels
  * across, so (user decision 2026-12-05: "ENDSCRL の画面の作り方は A で"):
- *   - across: two original pixels a, b become one, colour a*4+b, whose
- *     palette entry is the average of the two greys;
- *   - down: two original scan lines become one, the brighter value of the
- *     two for each pixel.
- *     Changed 2026-12-05 after the hardware check ("文字の一番下の行が消えている
- *     もしくはグレーになりすぎている"): A took every other scan line. The
- *     font's letters are rows 0..13 (row 13 the bottom, the most ink); 25
- *     rows per text line is odd, so every other line dropped row 13 for half
- *     the text lines and showed row 12 (many value-1 pixels) as the bottom.
- *     Lines per screen, letter shape and speed are as in A.
+ *   half across and half down, by a 2x2 box filter (the average of the
+ *   four pixels' greys, 13 levels; user instruction 2026-12-05: shrink with
+ *   a filter, not by dropping lines). The pairs of rows start at each text
+ *   line's row 0: (0,1) .. (12,13) .., so every text line looks the same.
+ *   History: A first took every other scan line; on hardware the letters'
+ *   bottom row (font row 13, the most ink; rows 0..13 are the letters) was
+ *   lost or grey for half the text lines, because 25 rows per text line is
+ *   odd. Pairs that run across text lines would still halve row 13 for
+ *   half the lines (measured: bottom shown row 9420 against 15830).
+ *   Lines per screen, letter shape and speed are as in A.
  *
  * Timing: the main loop is `if (dis_waitb()==1) dis_waitb(); do_scroll();`
  * (MAIN.C:45-49, C++:160-164): one original scan line per two 70 Hz frames
@@ -106,47 +106,56 @@ static void do_scroll(void)     /* C++:45-98 */
         if (textline[0] == '[')
             chars = 0;
     }
-    /* two scan lines make one shown line, the brighter value of the two
-     * (see above): the first is drawn into scan, the second into scan2 */
-    u8 *dst = (src_lines & 1) ? scan2 : scan;
+    int height = textline[0] == '[' ?
+                 (textline[1] - '0') * 10 + (textline[2] - '0') : FONAY;
+    /* filtered 2:1 (see above): rows (0,1), (2,3), .. of the text line are
+     * summed into sum[] (first row x2 when it is alone) */
+    u8 *dst = (line & 1) ? scan2 : scan;
     for (int i = 0; i < SRC_W; i++)
         dst[i] = 0;
     for (a = 0, x = tstart; a < chars; a++, x += 2)
         for (b = 0; b < fonaw[textline[a]]; b++, x++)
             if (x >= 0 && x < SRC_W)
                 dst[x] = font[line * FONT_W + fonap[textline[a]] + b];
-    if (src_lines & 1) {
+    int emit = 0;
+    if (line & 1) {                          /* second row of a pair */
         for (int i = 0; i < SRC_W; i++)
-            if (scan2[i] > scan[i])
-                scan[i] = scan2[i];
+            scan[i] += scan2[i];
+        emit = 1;
+    } else if (line + 1 == height) {         /* odd height: last row alone */
+        /* shown once every second time, so that on average two scan lines
+         * make one shown line (the font's row 24 and the "[NN" rows are
+         * empty, so nothing is lost) */
+        if (shown * 2 < src_lines + 1) {
+            for (int i = 0; i < SRC_W; i++)
+                scan[i] = (u8)(scan[i] * 2);
+            emit = 1;
+        }
+    }
+    if (emit) {
+        /* 2x2 sum 0..12 = colour number (grey 5 x sum, set_palette) */
         u32 *h = hist[shown % HIST];
         for (int i = 0; i < IMG_W / 4; i++) {
             const u8 *s = &scan[i * 8];
-            h[i] = (u32)(s[0] * 4 + s[1]) << 24 | (u32)(s[2] * 4 + s[3]) << 16 |
-                   (u32)(s[4] * 4 + s[5]) << 8 | (u32)(s[6] * 4 + s[7]);
+            h[i] = (u32)(s[0] + s[1]) << 24 | (u32)(s[2] + s[3]) << 16 |
+                   (u32)(s[4] + s[5]) << 8 | (u32)(s[6] + s[7]);
         }
         shown++;
     }
     src_lines++;
-    if (textline[0] == '[') {
-        int height = (textline[1] - '0') * 10 + (textline[2] - '0');
-        line = (line + 1) % height;
-    } else {
-        line = (line + 1) % FONAY;
-    }
+    line = (line + 1) % height;              /* C++:82-90 */
     if (textline[0] == '%')
         tptr = text;
 }
 
 static void set_palette(void)
 {
-    /* MAIN.C:27-29: 1..3 = grey 20, 40, 60; colour 0 black (mode 0Eh set,
-     * MAIN.C:22-23). Two pixels a, b -> colour a*4+b, the average grey. */
-    static const u8 lev[4] = { 0, 20, 40, 60 };
-    for (int a = 0; a < 4; a++)
-        for (int b = 0; b < 4; b++)
-            for (int k = 0; k < 3; k++)
-                demo_dac[(a * 4 + b) * 3 + k] = (u8)((lev[a] + lev[b]) / 2);
+    /* MAIN.C:27-29: value v = grey 20 v (1..3 = 20, 40, 60); colour 0
+     * black (mode 0Eh set, MAIN.C:22-23). A 2x2 block of values summing to
+     * s has the average grey 20 s / 4 = 5 s: colour number s = 0..12. */
+    for (int c = 0; c <= 12; c++)
+        for (int k = 0; k < 3; k++)
+            demo_dac[c * 3 + k] = (u8)(5 * c);
     demo_dac_upload();
 }
 
