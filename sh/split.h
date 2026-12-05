@@ -32,6 +32,7 @@
 
 #include "hw.h"
 #include "job.h"
+#include "mixer.h"
 
 extern u32 split_lo, split_hi, split_from;  /* use through SPLIT_CT */
 extern u32 split_tag;                       /* master: this job's tag */
@@ -41,6 +42,21 @@ extern u32 split_tag;                       /* master: this job's tag */
 
 /* the slave's tag for job number seq */
 #define SPLIT_SLAVE_TAG(seq) (((seq) & 0xFFFF) << 16)
+
+/* slave, before it claims unit u: one piece of a queued sound buffer
+ * (sh/mixer.c) while the master has more than SPLIT_MIX_LEFT units left
+ * to meet it; the master takes more units meanwhile. (2026-12-05 hardware,
+ * RAYSCRL with jobs first and mixing only between jobs: the DMA interrupt
+ * had to mix 22 buffers in the part, each stopping the slave inside a
+ * unit for a whole buffer; X 12679.) */
+#define SPLIT_MIX_LEFT 4
+#define SPLIT_MIX(tag, u) do {                                          \
+    if (mixer_pending()) {                                              \
+        u32 m_ = SPLIT_CT(split_lo);                                    \
+        if (SPLIT_TAG(m_) == (tag) && (u) >= SPLIT_NUM(m_) + SPLIT_MIX_LEFT) \
+            mixer_poll_piece();                                         \
+    }                                                                   \
+} while (0)
 
 /* units 0..n-1; DO runs with u = the unit. Master (cpu 0, tag unused):
  * the value is the first unit it did not take (then SPLIT_REST). Slave
@@ -59,6 +75,7 @@ extern u32 split_tag;                       /* master: this job's tag */
     } else {                                                            \
         for (w_ = (n); w_ > 0; w_--) {                                  \
             u32 u = w_ - 1;                                             \
+            SPLIT_MIX(tag, u);                                          \
             SPLIT_CT(split_hi) = (tag) | u;                             \
             u32 l_ = SPLIT_CT(split_lo);                                \
             if (SPLIT_TAG(l_) != (tag) || u < SPLIT_NUM(l_))            \

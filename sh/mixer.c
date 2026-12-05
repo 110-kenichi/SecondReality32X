@@ -327,7 +327,13 @@ void mixer_dma_irq(void)
     n_queued++;
 }
 
-/* slave main loop, between jobs: one piece; 0 if nothing was queued */
+int mixer_pending(void)
+{
+    return n_queued != n_mixed;
+}
+
+/* slave main loop (between jobs) and sh/split.h (between units): one
+ * piece; 0 if nothing was queued */
 int mixer_poll_piece(void)
 {
     if (n_queued == n_mixed)
