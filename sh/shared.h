@@ -58,7 +58,8 @@ typedef struct {
     u32 s_job_done;         /* = m_job when the slave finished that job */
     u32 s_job_ticks;        /* FRT counts that job took */
     u32 s_job_mix;          /* FRT counts the mixer interrupt took in it */
-    u32 s_pad[16 - 12];
+    u32 s_mix_late;         /* buffers the DMA interrupt had to mix */
+    u32 s_pad[16 - 13];
 } shared_block;
 
 extern shared_block g_shared;

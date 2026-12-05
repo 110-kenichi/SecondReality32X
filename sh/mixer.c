@@ -11,10 +11,19 @@
  * S_Sec_DMA1Handler). Chosen over the PWM timer interrupt because the DMA
  * moves the samples without the CPU: the CPU is needed once per buffer
  * (368 samples) instead of once per sample or per few samples, so drawing
- * on the slave is interrupted 60 times a second, not thousands. Mixing runs
- * in the DMA interrupt, so it never waits for drawing; NBUF = 3 keeps two
- * mixed buffers (2 frames) queued behind the one playing, which absorbs
- * interrupt latency (e.g. a CMD packet being taken at the same moment).
+ * on the slave is interrupted 60 times a second, not thousands. NBUF = 3
+ * keeps two mixed buffers (2 frames) queued behind the one playing.
+ *
+ * Where the mixing runs: the DMA interrupt only starts the next buffer and
+ * queues the one that ended; the slave's main loop mixes it between jobs
+ * (mixer_poll). Mixing one buffer takes about 3400..3900 FRT counts
+ * (2026-12-05 hardware, A on the MNTSCRL measurement screen); in the
+ * interrupt it stopped the slave in the middle of a job's unit, and the
+ * master waited for it (T 5869: P 2594 + the slave's V 5772, of it 3911
+ * the mixer). The buffer queued at one interrupt plays after the next one
+ * ends, so the main loop has one buffer time to mix it; if it has not
+ * begun by the next interrupt (the slave busy all that time), the
+ * interrupt mixes it, as before.
  *
  * Mixing is the A1200 mixer (audio.c mix_range) per voice and side:
  *   sample (s8) * gain (0..128), pos += step (16.16), loop / end test after
@@ -77,6 +86,10 @@ static u32 playing_buf;
 static u32 ct_step = ~0u;
 static volatile u32 cmd_count;      /* CMD interrupts taken (for the MAX line) */
 volatile u32 mixer_ticks_sum;
+static volatile u32 n_queued;       /* buffers ended (the DMA interrupt) */
+static volatile u32 n_mixed;        /* of them mixed again */
+static u32 next_mix;                /* the oldest buffer not mixed yet */
+static volatile u8 mixing;          /* mixer_poll is mixing (or checking) */
 static u32 mixed_voices;            /* bit i: voice i was mixed in mix_buffer */
 
 static u32 rd32(u32 rom_ofs)
@@ -226,6 +239,32 @@ static void dma_start(u32 b)
     SH2_DMA_CHCR1 = 0x18E5;
 }
 
+/* mix the oldest queued buffer (it plays after the other two) */
+static void mix_next(void)
+{
+    volatile shared_block *sh = SHARED;
+    u32 b = next_mix;
+    u32 c0 = cmd_count;
+    u16 t0 = frt_read();
+    mix_buffer(b);
+    u32 dt = (u16)(frt_read() - t0);
+    sh->s_mix_ticks = dt;
+    mixer_ticks_sum += dt;
+    if (dt > sh->s_mix_max) {               /* where the worst buffer was */
+        sh->s_mix_max = dt;
+        sh->s_max_buffer = sh->s_mix_buffers;
+        sh->s_max_pos = buf_pos[b];
+        sh->s_max_cmds = cmd_count - c0;
+        u32 nv = 0;
+        for (u32 m = mixed_voices; m; m >>= 1)
+            nv += m & 1;
+        sh->s_max_voices = nv;
+    }
+    sh->s_mix_buffers++;
+    next_mix = b + 1 == NBUF ? 0 : b + 1;
+    n_mixed++;
+}
+
 /* DMA channel 1 transfer end (sh/start.s slav_irq level 4) */
 void mixer_dma_irq(void)
 {
@@ -234,7 +273,6 @@ void mixer_dma_irq(void)
     (void)SH2_DMA_CHCR1;                    /* read TE, then clear it */
     SH2_DMA_CHCR1 = 0;                      /* (d32xr marshw.c:1130) */
 
-    u32 done = playing_buf;
     playing_buf = (playing_buf + 1) % NBUF;
     dma_start(playing_buf);
 
@@ -243,23 +281,21 @@ void mixer_dma_irq(void)
     sh->s_zinfo = buf_zinfo[playing_buf];
     sh->s_tick_count = buf_ticks[playing_buf];
 
-    u32 c0 = cmd_count;
-    u16 t0 = frt_read();
-    mix_buffer(done);                       /* plays after the other two */
-    u32 dt = (u16)(frt_read() - t0);
-    sh->s_mix_ticks = dt;
-    mixer_ticks_sum += dt;
-    if (dt > sh->s_mix_max) {               /* where the worst buffer was */
-        sh->s_mix_max = dt;
-        sh->s_max_buffer = sh->s_mix_buffers;
-        sh->s_max_pos = buf_pos[done];
-        sh->s_max_cmds = cmd_count - c0;
-        u32 nv = 0;
-        for (u32 m = mixed_voices; m; m >>= 1)
-            nv += m & 1;
-        sh->s_max_voices = nv;
+    if (n_queued != n_mixed && !mixing) {   /* the main loop missed it */
+        mix_next();
+        sh->s_mix_late++;
     }
-    sh->s_mix_buffers++;
+    n_queued++;
+}
+
+/* slave main loop: mix the buffers the DMA interrupt queued */
+void mixer_poll(void)
+{
+    mixing = 1;                             /* first: the interrupt then
+                                             * leaves the buffer to us */
+    while (n_queued != n_mixed)
+        mix_next();
+    mixing = 0;
 }
 
 /* CMD interrupt from the 68000: take one packet (sh/start.s slav_irq level 8,

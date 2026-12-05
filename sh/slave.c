@@ -23,6 +23,7 @@ void s_main(void)
     mixer_init();
     u32 last_job = 0;
     for (;;) {
+        mixer_poll();                       /* between jobs (sh/mixer.c) */
         u32 f, j = sh->m_job;
         if (j != last_job) {                /* a part's job (sh/job.h) */
             u32 kind = sh->m_job_kind, a = sh->m_job_a;
