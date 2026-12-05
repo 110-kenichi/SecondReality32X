@@ -143,12 +143,19 @@ static u32 bitm[32];
 #define ENT_DI(v)  ((v) & 0xFFFF)
 #define ENT_VAL(v) ((v) >> 24)
 /* Two SH2s (design doc, load sharing, 2026-12-05 user: "設計書を直して2つの
- * SH2 で分ける"): font pixel words 0..nw_split-1 (their entries, in every
- * list) are the master's, the rest the slave's. Each CPU writes only its
- * own entries and screen pixels, and keeps its own log. The slave reads
- * what the master changes (the font window, chgb[]) cache-through; the
- * tables it only reads (off, has, its ent) after a cache purge at the
- * start of the part (JOB_PURGE). */
+ * SH2 で分ける"). Font pixel words are taken one at a time: the master from
+ * word 0 up, the slave from word NW-1 down, until they meet (cur_lo /
+ * cur_hi below). A fixed half each (words 0..68 / 69..229, the entries
+ * halved) was slower: the slave's PWM mixer interrupt (one buffer about
+ * every VBlank) stops it for about 4400..4900 counts, and the master
+ * waited for it (2026-12-05 hardware: P 1810 / V 6715 when the interrupt
+ * came in the job; P 2297 / V 2546 / T 6971 when it came just before).
+ * A word's entries are written by the CPU that takes it, which changes
+ * from step to step, so ent[] is read and written cache-through on both
+ * CPUs (the caches are not coherent). Each CPU keeps its own log of the
+ * entries it wrote. The slave reads what the master changes (the font
+ * window, chgb[]) cache-through; the tables nobody changes (off, has)
+ * cached, after a cache purge at the start of the part (JOB_PURGE). */
 typedef struct {
     u16 *log;                   /* entries written this frame */
     u32 n, max;
@@ -156,7 +163,14 @@ typedef struct {
 } wlog_t;
 static wlog_t wl[2];            /* [0] master, [1] slave (only the slave
                                  * touches it after init) */
-static u32 nw_split;
+/* word claims, cache-through (CUR(x)): the master takes word w after
+ * cur_lo = w + 1 if then cur_hi > w; the slave takes word c after
+ * cur_hi = c if then cur_lo <= c. So never both (each reads the other's
+ * claim after writing its own); a word both back off from is taken by the
+ * master after the job (s_from: the slave did words s_from..NW-1). */
+static u32 cur_lo, cur_hi, s_from;
+#define CUR(x) (*(volatile u32 *)CACHE_THROUGH(&(x)))
+#define ENTU   ((volatile u32 *)CACHE_THROUGH(ent))
 static u8 ran;                  /* bits: lists that had their first pass */
 #ifdef PART_PROF
 static u32 n_log_last;
@@ -178,10 +192,11 @@ static u32 s_chg;               /* entries the slave changed in its last scr
 static inline u16 *put(u32 e, u8 fv, volatile u8 *fb, u16 *lg, wlog_t *L,
                        u32 k)
 {
-    u32 v = ent[e];
+    volatile u32 *eu = ENTU;
+    u32 v = eu[e];
     u8 c = (u8)((v >> 16) + fv);
     if (c != ENT_VAL(v)) {
-        ent[e] = (v & 0x00FFFFFFu) | (u32)c << 24;
+        eu[e] = (v & 0x00FFFFFFu) | (u32)c << 24;
         fb[ENT_DI(v)] = c;
         if (lg < L->log + L->max)
             *lg++ = (u16)e;
@@ -191,40 +206,65 @@ static inline u16 *put(u32 e, u8 fv, volatile u8 *fb, u16 *lg, wlog_t *L,
     return lg;
 }
 
-/* list k, the font pixel words of CPU cpu: fnt = the font window, cb =
- * chgb (both cache-through for the slave) */
-static RAMCODE void scr_half(int cpu, u32 k, const u8 *fnt,
-                             const volatile u32 *cb, int first)
+/* font pixel word wi of list k: fnt = the font window, cb = chgb (both
+ * cache-through for the slave); first: every entry, else only the moved
+ * font pixels that list k maps */
+static RAMCODE u16 *scr_word(u32 wi, u32 k, const u8 *fnt,
+                             const volatile u32 *cb, int first, u16 *lg,
+                             wlog_t *L, volatile u8 *fb)
+{
+    const u16 *o = off[k];
+    u32 f = wi * 32;
+    if (first) {
+        u32 f1 = f + 32 < NFP ? f + 32 : NFP;
+        for (; f < f1; f++)
+            for (u32 e = o[f]; e < o[f + 1]; e++)
+                lg = put(e, fnt[f], fb, lg, L, k);
+        return lg;
+    }
+    u32 m = cb[wi] & has[k][wi];
+    while (m) {
+        while (!(m & 0xFF000000u)) { m <<= 8; f += 8; }
+        if (m & 0x80000000u) {
+            u32 e = o[f], e1 = o[f + 1];
+            u8 fv = fnt[f];
+            for (; e < e1; e++)
+                lg = put(e, fv, fb, lg, L, k);
+        }
+        m <<= 1;
+        f++;
+    }
+    return lg;
+}
+
+/* the CPU's share of list k (see cur_lo / cur_hi); the master returns the
+ * first word it did not take */
+static RAMCODE u32 scr_half(int cpu, u32 k, const u8 *fnt,
+                            const volatile u32 *cb, int first)
 {
     wlog_t *L = &wl[cpu];
     volatile u8 *fb = IMG_LINE(0);
-    const u16 *o = off[k];
-    u32 w0 = cpu ? nw_split : 0, w1 = cpu ? NW : nw_split;
     u16 *lg = L->log + L->n;
-    if (first) {                            /* first pass: every entry */
-        u32 f1 = w1 * 32 < NFP ? w1 * 32 : NFP;
-        for (u32 f = w0 * 32; f < f1; f++)
-            for (u32 e = o[f]; e < o[f + 1]; e++)
-                lg = put(e, fnt[f], fb, lg, L, k);
-    } else {                                /* only the moved font pixels */
-        const u32 *hk = has[k];             /* ... that list k maps */
-        for (u32 wi = w0; wi < w1; wi++) {
-            u32 m = cb[wi] & hk[wi];
-            u32 f = wi * 32;
-            while (m) {
-                while (!(m & 0xFF000000u)) { m <<= 8; f += 8; }
-                if (m & 0x80000000u) {
-                    u32 e = o[f], e1 = o[f + 1];
-                    u8 fv = fnt[f];
-                    for (; e < e1; e++)
-                        lg = put(e, fv, fb, lg, L, k);
-                }
-                m <<= 1;
-                f++;
-            }
+    u32 w;
+    if (cpu == 0) {
+        for (w = 0; w < NW; w++) {
+            CUR(cur_lo) = w + 1;
+            if (w >= CUR(cur_hi))
+                break;
+            lg = scr_word(w, k, fnt, cb, first, lg, L, fb);
         }
+    } else {
+        for (w = NW; w > 0; w--) {
+            u32 c = w - 1;
+            CUR(cur_hi) = c;
+            if (c < CUR(cur_lo))
+                break;
+            lg = scr_word(c, k, fnt, cb, first, lg, L, fb);
+        }
+        CUR(s_from) = w;
     }
     L->n = (u32)(lg - L->log);
+    return w;
 }
 
 /* after the flip: the other buffer gets the CPU's entries the last frame
@@ -233,18 +273,20 @@ static RAMCODE void replay_half(int cpu)
 {
     wlog_t *L = &wl[cpu];
     volatile u8 *fb = IMG_LINE(0);
+    volatile u32 *eu = ENTU;
     for (u32 i = 0; i < L->n; i++) {
-        u32 v = ent[L->log[i]];
+        u32 v = eu[L->log[i]];
         fb[ENT_DI(v)] = (u8)ENT_VAL(v);
     }
     if (L->full) {                          /* log was full: whole lists */
-        u32 w0 = cpu ? nw_split : 0, w1 = cpu ? NW : nw_split;
-        u32 f0 = w0 * 32, f1 = w1 * 32 < NFP ? w1 * 32 : NFP;
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < 3; k++) {       /* (all words: which CPU wrote
+                                             * which changes per step) */
             if (!(L->full & (1 << k)))
                 continue;
-            for (u32 e = off[k][f0]; e < off[k][f1]; e++)
-                fb[ENT_DI(ent[e])] = (u8)ENT_VAL(ent[e]);
+            for (u32 e = off[k][0]; e < off[k][NFP]; e++) {
+                u32 v = eu[e];
+                fb[ENT_DI(v)] = (u8)ENT_VAL(v);
+            }
         }
     }
     L->n = 0;
@@ -277,12 +319,22 @@ static void scr(void)                       /* READ2.PAS:56-91 */
     u32 k = sss;
     int first = !(ran & (1 << k));
     ran |= (u8)(1 << k);
+    CUR(cur_lo) = 0;
+    CUR(cur_hi) = NW;
+    CUR(s_from) = NW;                       /* if the slave never starts */
     job_post(JOB_MNT_SCR, k | (u32)first << 8, CACHE_THROUGH(font));
-    scr_half(0, k, font, chgb, first);
+    u32 w = scr_half(0, k, font, chgb, first);
 #ifdef PART_PROF
     t_own = (u16)(frt_read() - ts);
 #endif
     job_wait();
+    {   /* a word both backed off from (at most one) */
+        wlog_t *L = &wl[0];
+        u16 *lg = L->log + L->n;
+        for (u32 e = CUR(s_from); w < e; w++)
+            lg = scr_word(w, k, font, chgb, first, lg, L, IMG_LINE(0));
+        L->n = (u32)(lg - L->log);
+    }
 #ifdef PART_PROF
     t_scr = (u16)(frt_read() - ts);
     n_scr_chg = (u16)(wl[0].n - n0);
@@ -383,19 +435,6 @@ void mntscrl_init(void)
         for (u32 f = 0; f < NFP; f++)
             if (off[k][f + 1] > off[k][f])
                 has[k][f >> 5] |= bitm[f & 31];
-    }
-    {   /* split: half of all entries on each CPU, at a word boundary */
-        u32 acc = 0;
-        nw_split = NW;
-        for (u32 wi = 0; wi < NW; wi++) {
-            u32 f1 = wi * 32 + 32 < NFP ? wi * 32 + 32 : NFP;
-            for (int k = 0; k < 3; k++)
-                acc += (u32)(off[k][f1] - off[k][wi * 32]);
-            if (acc * 2 >= n) {
-                nw_split = wi + 1;
-                break;
-            }
-        }
     }
     ran = 0;
     for (int i = 0; i < FBUF_W * FONT_H; i++) {              /* :112-119 */
@@ -543,12 +582,12 @@ int mntscrl_frame(u32 steps70)
     q = text_str(q, " M"); q = text_udec(q, t_mark, 5);
     text_draw(4, 2 + 2 * TEXT_CH, buf);
     /* V the slave's last job (its half of the last scr), P the master's
-     * own half of it, Z the word the split is at (of NW = 230); the
+     * own half of it, Z the first word the slave took (of NW = 230); the
      * overlay font has no Q / N */
     q = buf;
     q = text_str(q, "V"); q = text_udec(q, job_slave_ticks(), 5);
     q = text_str(q, " P"); q = text_udec(q, t_own, 5);
-    q = text_str(q, " Z"); q = text_udec(q, nw_split, 3);
+    q = text_str(q, " Z"); q = text_udec(q, CUR(s_from), 3);
     text_draw(4, 2 + 3 * TEXT_CH, buf);
     /* I the mixer interrupt's share of V (V - I is the slave's own work),
      * L entries the slave changed in it (K is the master's), A the last
