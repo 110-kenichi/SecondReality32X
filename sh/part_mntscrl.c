@@ -95,6 +95,7 @@
 #include "frt.h"
 #include "text.h"
 #include "shared.h"
+#include "mixer.h"
 #endif
 
 #define DATA_HILLBACK 9         /* palette 768 + pixels 64000 */
@@ -167,48 +168,70 @@ typedef struct {
 } wlog_t;
 static wlog_t wl[2];            /* [0] master, [1] slave (only the slave
                                  * touches it after init) */
-/* word claims, cache-through (CUR(x)): the master takes word w after
- * cur_lo = w + 1 if then cur_hi > w; the slave takes word c after
- * cur_hi = c if then cur_lo <= c. So never both (each reads the other's
- * claim after writing its own); a word both back off from is taken by the
- * master after the job (s_from: the slave did words s_from..NW-1). */
+/* word claims, cache-through (CUR(x)), each tagged with the job number
+ * (bits 31..16, the low 16 bits of job_post's number): the master takes
+ * unit w after cur_lo = w + 1 if then cur_hi (of this job) > w; the slave
+ * takes unit c after cur_hi = c if then cur_lo is of its job and <= c.
+ * So never both (each reads the other's claim after writing its own).
+ * The master does not wait for a slave that took nothing: when it took
+ * every unit, any later claim of the slave fails, so the master goes on
+ * (2026-12-05 hardware, 743ca46: T 6266 with P 3236, V 1980: the master
+ * waited about 3000 counts for a slave that was in its mixer interrupt
+ * when the job came, A 3430). When the slave took units, the master waits
+ * for s_from (of this job: the slave did units s_from..n-1) and does the
+ * unit both backed off from. A job the slave comes to late (a newer one
+ * is posted) does nothing: its tags no longer match. */
 static u32 cur_lo, cur_hi, s_from;
+static u32 jtag;                            /* master: this job's tag << 16 */
 #define CUR(x) (*(volatile u32 *)CACHE_THROUGH(&(x)))
 #define CBU    ((volatile u32 *)CACHE_THROUGH(chgb))
-/* units 0..n-1 shared as above; DO runs with u = the unit. The master's
- * value: the first unit it did not take (it does s_from - that after the
- * job: split_rest) */
-#define SPLIT(cpu, n, DO) ({                                            \
+#define TAG(v) ((v) & 0xFFFF0000u)
+#define NUM(v) ((v) & 0xFFFFu)
+/* units 0..n-1; DO runs with u = the unit. Master (tag 0 unused): the
+ * value is the first unit it did not take. Slave (tag = its job's tag):
+ * FIN runs after its units, before it reports s_from. */
+#define SPLIT(cpu, tag, n, DO, FIN) ({                                  \
     u32 w_;                                                             \
     if ((cpu) == 0) {                                                   \
         for (w_ = 0; w_ < (n); w_++) {                                  \
-            CUR(cur_lo) = w_ + 1;                                       \
-            if (w_ >= CUR(cur_hi))                                      \
+            CUR(cur_lo) = jtag | (w_ + 1);                              \
+            u32 h_ = CUR(cur_hi);                                       \
+            if (TAG(h_) == jtag && w_ >= NUM(h_))                       \
                 break;                                                  \
             { u32 u = w_; DO; }                                         \
         }                                                               \
     } else {                                                            \
         for (w_ = (n); w_ > 0; w_--) {                                  \
             u32 u = w_ - 1;                                             \
-            CUR(cur_hi) = u;                                            \
-            if (u < CUR(cur_lo))                                        \
+            CUR(cur_hi) = (tag) | u;                                    \
+            u32 l_ = CUR(cur_lo);                                       \
+            if (TAG(l_) != (tag) || u < NUM(l_))                        \
                 break;                                                  \
             DO;                                                         \
         }                                                               \
-        CUR(s_from) = w_;                                               \
+        FIN;                                                            \
+        CUR(s_from) = (tag) | w_;                                       \
     }                                                                   \
     w_; })
-#define SPLIT_REST(w, DO) do {                                          \
-    for (u32 u = (w), e_ = CUR(s_from); u < e_; u++) { DO; }            \
+/* master, after its SPLIT returned w of n */
+#define SPLIT_REST(w, n, DO) do {                                       \
+    if ((w) < (n)) {                    /* the slave took units */      \
+        u32 f_;                                                         \
+        while (TAG(f_ = CUR(s_from)) != jtag)                           \
+            ;                                                           \
+        for (u32 u = (w); u < NUM(f_); u++) { DO; }                     \
+    }                                                                   \
 } while (0)
-static void split_begin(u32 n)              /* master, before job_post */
+static void split_post(u32 kind, u32 a, const void *b, u32 n)
 {
-    CUR(cur_lo) = 0;
-    CUR(cur_hi) = n;
-    CUR(s_from) = n;                        /* if the slave never starts */
+    jtag = (job_next() & 0xFFFF) << 16;
+    CUR(cur_lo) = jtag;
+    CUR(cur_hi) = jtag | n;
+    job_post(kind, a, b);
 }
 #define ENTU   ((volatile u32 *)CACHE_THROUGH(ent))
 static u8 ran;                  /* bits: lists that had their first pass */
+static u32 gen;                 /* replays done (see mntscrl_slave) */
 #ifdef PART_PROF
 static u32 n_log_last;
 static u16 t_scr, n_scr_chg;    /* the last scr: FRT counts, pixels changed
@@ -276,12 +299,15 @@ static RAMCODE u16 *scr_word(u32 wi, u32 k, const u8 *fnt,
 
 /* the CPU's share of list k (SPLIT); the master returns the first word
  * it did not take */
-static RAMCODE u32 scr_half(int cpu, u32 k, const u8 *fnt, int first)
+static RAMCODE u32 scr_half(int cpu, u32 tag, u32 k, const u8 *fnt,
+                            int first)
 {
     wlog_t *L = &wl[cpu];
     volatile u8 *fb = IMG_LINE(0);
     u16 *lg = L->log + L->n;
-    u32 w = SPLIT(cpu, NW, lg = scr_word(u, k, fnt, CBU, first, lg, L, fb));
+    u32 w = SPLIT(cpu, tag, NW,
+                  lg = scr_word(u, k, fnt, CBU, first, lg, L, fb),
+                  L->n = (u32)(lg - L->log));
     L->n = (u32)(lg - L->log);
     return w;
 }
@@ -336,28 +362,44 @@ static RAMCODE u32 mark_word(const u8 *p, u32 wi)
     return m;
 }
 
-/* jobs for the slave (sh/slave.c). SCR: a = list | first << 8, b = the
- * font window (cache-through); REPLAY: a = n0 | n1 << 16 (the logs);
- * MARK: b = the font window (cache-through) */
-RAMCODE void mntscrl_slave(u32 kind, u32 a, const void *b)
-{
-    if (kind == JOB_MNT_SCR) {
+/* jobs for the slave (sh/slave.c), seq = the job's number. SCR: a = list
+ * | first << 8 | gen << 16, b = the font window (cache-through); REPLAY:
+ * a = n0 | n1 << 16 (the logs); MARK: b = the font window
+ * (cache-through). gen counts the replays: the first SCR of a new one
+ * clears the slave's log (the master took n1 and full before it). */
 #ifdef PART_PROF
-        u32 n0 = wl[1].n;
+static u32 s_scr_v, s_scr_i, s_scr_z;   /* the slave's last SCR job: FRT
+                                         * counts, of them the mixer, first
+                                         * word it took */
 #endif
-        scr_half(1, a & 0xFF, (const u8 *)b, (a >> 8) & 1);
+static u32 gen_seen;            /* the slave's: the gen its log is of */
+RAMCODE void mntscrl_slave(u32 kind, u32 a, const void *b, u32 seq)
+{
+    u32 tag = (seq & 0xFFFF) << 16;
+    if (kind == JOB_MNT_SCR) {
+        if ((a >> 16) != gen_seen) {
+            gen_seen = a >> 16;
+            wl[1].n = 0;
+            wl[1].full = 0;
+        }
 #ifdef PART_PROF
+        u32 n0 = wl[1].n, m0 = mixer_ticks_sum;
+        u16 t0 = frt_read();
+#endif
+        u32 w = scr_half(1, tag, a & 0xFF, (const u8 *)b, (a >> 8) & 1);
+        (void)w;
+#ifdef PART_PROF
+        s_scr_v = (u16)(frt_read() - t0);
+        s_scr_i = mixer_ticks_sum - m0;
+        s_scr_z = w;
         s_chg = wl[1].n - n0;
 #endif
     } else if (kind == JOB_MNT_REPLAY) {
         u32 n0 = a & 0xFFFF, n1 = a >> 16;
-        SPLIT(1, replay_units(n0, n1), replay_unit(u, n0, n1));
-        wl[1].n = 0;                        /* the slave's own (the master
-                                             * has n1, and read full) */
-        wl[1].full = 0;
+        SPLIT(1, tag, replay_units(n0, n1), replay_unit(u, n0, n1), );
     } else if (kind == JOB_MNT_MARK) {
         const u8 *p = (const u8 *)b;
-        SPLIT(1, NW, CBU[u] = mark_word(p, u));
+        SPLIT(1, tag, NW, CBU[u] = mark_word(p, u), );
     }
 }
 
@@ -370,18 +412,17 @@ static void scr(void)                       /* READ2.PAS:56-91 */
     u32 k = sss;
     int first = !(ran & (1 << k));
     ran |= (u8)(1 << k);
-    split_begin(NW);
-    job_post(JOB_MNT_SCR, k | (u32)first << 8, CACHE_THROUGH(font));
-    u32 w = scr_half(0, k, font, first);
+    split_post(JOB_MNT_SCR, k | (u32)first << 8 | (gen & 0xFFFF) << 16,
+               CACHE_THROUGH(font), NW);
+    u32 w = scr_half(0, 0, k, font, first);
 #ifdef PART_PROF
     t_own = (u16)(frt_read() - ts);
 #endif
-    job_wait();
-    {   /* a word both backed off from (at most one) */
+    {   /* the slave's units, and a word both backed off from */
         wlog_t *L = &wl[0];
         u16 *lg = L->log + L->n;
-        SPLIT_REST(w, lg = scr_word(u, k, font, CBU, first, lg, L,
-                                    IMG_LINE(0)));
+        SPLIT_REST(w, NW, lg = scr_word(u, k, font, CBU, first, lg, L,
+                                        IMG_LINE(0)));
         L->n = (u32)(lg - L->log);
     }
 #ifdef PART_PROF
@@ -396,12 +437,10 @@ static void scr(void)                       /* READ2.PAS:56-91 */
 #ifdef PART_PROF
         u16 tm = frt_read();
 #endif
-        split_begin(NW);
-        job_post(JOB_MNT_MARK, 0, CACHE_THROUGH(font));
+        split_post(JOB_MNT_MARK, 0, CACHE_THROUGH(font), NW);
         const u8 *p = font;
-        u32 w = SPLIT(0, NW, CBU[u] = mark_word(p, u));
-        job_wait();
-        SPLIT_REST(w, CBU[u] = mark_word(p, u));
+        u32 w = SPLIT(0, 0, NW, CBU[u] = mark_word(p, u), );
+        SPLIT_REST(w, NW, CBU[u] = mark_word(p, u));
         for (int r = 0; r < FONT_H; r++) {  /* the 31 column pixels */
             u32 f = (u32)(r * FONT_W + 236);
             CBU[f >> 5] |= bitm[f & 31];
@@ -473,6 +512,8 @@ void mntscrl_init(void)
             if (off[k][f + 1] > off[k][f])
                 has[k][f >> 5] |= bitm[f & 31];
     }
+    gen = 0;
+    gen_seen = 0;                           /* (before JOB_PURGE) */
     ran = 0;
     for (int i = 0; i < FBUF_W * FONT_H; i++) {              /* :112-119 */
         u8 v = o2[i];
@@ -576,11 +617,10 @@ int mntscrl_frame(u32 steps70)
 #ifdef PART_PROF
         n_log_last = n0 + n1;
 #endif
-        split_begin(replay_units(n0, n1));
-        job_post(JOB_MNT_REPLAY, n0 | n1 << 16, 0);
-        u32 w = SPLIT(0, replay_units(n0, n1), replay_unit(u, n0, n1));
-        job_wait();
-        SPLIT_REST(w, replay_unit(u, n0, n1));
+        u32 nu = replay_units(n0, n1);
+        split_post(JOB_MNT_REPLAY, n0 | n1 << 16, 0, nu);
+        u32 w = SPLIT(0, 0, nu, replay_unit(u, n0, n1), );
+        SPLIT_REST(w, nu, replay_unit(u, n0, n1));
         if (full) {                         /* a log was full: whole lists */
             volatile u8 *fb = IMG_LINE(0);
             volatile u32 *eu = ENTU;
@@ -593,8 +633,9 @@ int mntscrl_frame(u32 steps70)
                 }
             }
         }
-        wl[0].n = 0;                        /* (the slave clears its own) */
-        wl[0].full = 0;
+        wl[0].n = 0;                        /* (the slave clears its own at */
+        wl[0].full = 0;                     /* the next gen) */
+        gen++;
     }
     if (fpos >= FWIN_SLIDE) {               /* the font window back to 0 */
         u8 *d = fwin;
@@ -640,15 +681,15 @@ int mntscrl_frame(u32 steps70)
      * own half of it, Z the first word the slave took (of NW = 230); the
      * overlay font has no Q / N */
     q = buf;
-    q = text_str(q, "V"); q = text_udec(q, job_slave_ticks(), 5);
+    q = text_str(q, "V"); q = text_udec(q, CUR(s_scr_v), 5);
     q = text_str(q, " P"); q = text_udec(q, t_own, 5);
-    q = text_str(q, " Z"); q = text_udec(q, CUR(s_from), 3);
+    q = text_str(q, " Z"); q = text_udec(q, CUR(s_scr_z), 3);
     text_draw(4, 2 + 3 * TEXT_CH, buf);
     /* I the mixer interrupt's share of V (V - I is the slave's own work),
      * L entries the slave changed in it (K is the master's), A the last
      * mix of one buffer (sh/mixer.c) */
     q = buf;
-    q = text_str(q, "I"); q = text_udec(q, job_slave_mix(), 5);
+    q = text_str(q, "I"); q = text_udec(q, CUR(s_scr_i), 5);
     q = text_str(q, " L"); q = text_udec(q, *(volatile u32 *)CACHE_THROUGH(&s_chg), 5);
     q = text_str(q, " A"); q = text_udec(q, SHARED->s_mix_ticks, 5);
     text_draw(4, 2 + 4 * TEXT_CH, buf);

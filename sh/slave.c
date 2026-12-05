@@ -33,7 +33,7 @@ void s_main(void)
                 SH2_CCR = 0x11;             /* purge, cache on (start.s) */
             else if (kind == JOB_MNT_SCR || kind == JOB_MNT_REPLAY ||
                      kind == JOB_MNT_MARK)
-                mntscrl_slave(kind, a, b);
+                mntscrl_slave(kind, a, b, j);
             sh->s_job_ticks = (u16)(frt_read() - t0);
             sh->s_job_mix = mixer_ticks_sum - m0;  /* of it, the mixer */
             last_job = j;

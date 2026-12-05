@@ -13,6 +13,11 @@ void job_post(u32 kind, u32 a, const void *b)
     sh->m_job = ++seq;                  /* last: the slave starts on this */
 }
 
+u32 job_next(void)
+{
+    return seq + 1;
+}
+
 void job_wait(void)
 {
     volatile shared_block *sh = SHARED;
