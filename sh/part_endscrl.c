@@ -12,8 +12,14 @@
  * across, so (user decision 2026-12-05: "ENDSCRL の画面の作り方は A で"):
  *   - across: two original pixels a, b become one, colour a*4+b, whose
  *     palette entry is the average of the two greys;
- *   - down: every other original scan line (0, 2, 4, ..), as the 400-line
- *     pictures (tools/make_data.py convert_picture_400).
+ *   - down: two original scan lines become one, the brighter value of the
+ *     two for each pixel.
+ *     Changed 2026-12-05 after the hardware check ("文字の一番下の行が消えている
+ *     もしくはグレーになりすぎている"): A took every other scan line. The
+ *     font's letters are rows 0..13 (row 13 the bottom, the most ink); 25
+ *     rows per text line is odd, so every other line dropped row 13 for half
+ *     the text lines and showed row 12 (many value-1 pixels) as the bottom.
+ *     Lines per screen, letter shape and speed are as in A.
  *
  * Timing: the main loop is `if (dis_waitb()==1) dis_waitb(); do_scroll();`
  * (MAIN.C:45-49, C++:160-164): one original scan line per two 70 Hz frames
@@ -56,7 +62,7 @@ static u32 done[2];             /* lines written into each frame buffer */
 static int back;                /* which of the two is the back buffer now */
 static int flip_pending;
 static u32 half;                /* 70 Hz frames not used yet (two per do_scroll) */
-static u8 scan[SRC_W];
+static u8 scan[SRC_W], scan2[SRC_W];
 static u32 hist[HIST][IMG_W / 4];
 
 static void init_font(void)     /* MAIN.C:103-124, C++:107-133 */
@@ -100,14 +106,19 @@ static void do_scroll(void)     /* C++:45-98 */
         if (textline[0] == '[')
             chars = 0;
     }
-    /* every other scan line is shown (see above): draw only those */
-    if ((src_lines & 1) == 0) {
+    /* two scan lines make one shown line, the brighter value of the two
+     * (see above): the first is drawn into scan, the second into scan2 */
+    u8 *dst = (src_lines & 1) ? scan2 : scan;
+    for (int i = 0; i < SRC_W; i++)
+        dst[i] = 0;
+    for (a = 0, x = tstart; a < chars; a++, x += 2)
+        for (b = 0; b < fonaw[textline[a]]; b++, x++)
+            if (x >= 0 && x < SRC_W)
+                dst[x] = font[line * FONT_W + fonap[textline[a]] + b];
+    if (src_lines & 1) {
         for (int i = 0; i < SRC_W; i++)
-            scan[i] = 0;
-        for (a = 0, x = tstart; a < chars; a++, x += 2)
-            for (b = 0; b < fonaw[textline[a]]; b++, x++)
-                if (x >= 0 && x < SRC_W)
-                    scan[x] = font[line * FONT_W + fonap[textline[a]] + b];
+            if (scan2[i] > scan[i])
+                scan[i] = scan2[i];
         u32 *h = hist[shown % HIST];
         for (int i = 0; i < IMG_W / 4; i++) {
             const u8 *s = &scan[i * 8];
