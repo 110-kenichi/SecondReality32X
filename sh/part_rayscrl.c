@@ -79,6 +79,15 @@
 #define MAX_SCR       2         /* scr calls per frame (normally 1 or 2) */
 #define NFP           (FB_W * FB_H)    /* text pixels */
 #define NW            ((NFP + 31) / 32)  /* words of a text pixel bit set */
+/* The 32X frame buffer ignores a byte write of 0x00 (ares
+ * ares/md/m32x/bus-internal.cpp writeInternal: "8-bit 0x00 writes do not
+ * go through"; measured 2026-12-05 in ares: a written 0 read back as the
+ * old value, the text stayed where the background is colour 0). Colour 0
+ * is drawn as ZERO_IDX instead, with colour 0's RGB (rayscrl_frame).
+ * ZERO_IDX: the one colour index that neither BKG.CLX's pixels nor
+ * MIEKKA.SCI's text use (counted from the data, 2026-12-05). Text values
+ * are never 0 (putrouts1 draws the background for 0). */
+#define ZERO_IDX      181
 
 static const u8 *bg, *mpal, *mfont;
 /* fbuf = fwin + fpos; the move one byte left (:183) is fpos + 1. The byte
@@ -354,7 +363,7 @@ void rayscrl_init(void)
                 has[k][f >> 5] |= bitm[f & 31];
             while (cnt--) {                 /* both buffers: the background */
                 u16 di = *p++;
-                u32 b8 = bg[di];
+                u32 b8 = bg[di] ? bg[di] : ZERO_IDX;
                 ent[e++] = di | b8 << 16 | b8 << 24;
             }
         }
@@ -525,6 +534,8 @@ int rayscrl_frame(u32 steps70)
     q = text_str(q, " F"); q = text_udec(q, SHARED->s_mix_late, 3);
     text_draw(4, 2 + 4 * TEXT_CH, buf);
 #endif
+    for (int i = 0; i < 3; i++)             /* ZERO_IDX shows colour 0 */
+        demo_dac[ZERO_IDX * 3 + i] = demo_dac[i];
     demo_dac_upload();
 #ifdef PART_PROF
     {   /* overlay colours 1, 2 readable (measurement build only) */
