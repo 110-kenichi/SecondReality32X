@@ -332,11 +332,11 @@ int mntscrl_frame(u32 steps70)
     q = buf;
     q = text_str(q, "X"); q = text_udec(q, smax, 5);
     q = text_str(q, " C"); q = text_udec(q, n_log_last, 5);
-    text_draw(4, 12, buf);
+    text_draw(4, 2 + TEXT_CH, buf);
     q = buf;
     q = text_str(q, "T"); q = text_udec(q, t_scr, 5);
     q = text_str(q, " K"); q = text_udec(q, n_scr_chg, 5);
-    text_draw(4, 22, buf);
+    text_draw(4, 2 + 2 * TEXT_CH, buf);
 #ifdef PART_BENCH
     /* where the scr time goes (PART_BENCH builds only, after the steps):
      * A read list 0's entries (u32, SDRAM, in order), B A + the font byte
@@ -366,7 +366,7 @@ int mntscrl_frame(u32 steps70)
         q = text_str(q, "A"); q = text_udec(q, (u16)(a1 - a0), 5);
         q = text_str(q, " B"); q = text_udec(q, (u16)(a2 - a1), 5);
         q = text_str(q, " V"); q = text_udec(q, (u16)(a3 - a2), 5);
-        text_draw(4, 32, buf);
+        text_draw(4, 2 + 3 * TEXT_CH, buf);
     }
 #endif
 #endif

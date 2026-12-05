@@ -313,11 +313,11 @@ int rayscrl_frame(u32 steps70)
     q = text_str(q, " R"); q = text_udec(q, demo_mus_pos() & 0xFF, 2);
     q = text_str(q, " M"); q = text_udec(q, (u32)(demo_musplus() + 32), 2);
     q = text_str(q, " F"); q = text_udec(q, fp, 2);
-    text_draw(4, 12, buf);
+    text_draw(4, 2 + TEXT_CH, buf);
     q = buf;
     q = text_str(q, "X"); q = text_udec(q, smax, 5);
     q = text_str(q, " C"); q = text_udec(q, n_log_last, 5);
-    text_draw(4, 22, buf);
+    text_draw(4, 2 + 2 * TEXT_CH, buf);
 #endif
     demo_dac_upload();
 #ifdef PART_PROF
