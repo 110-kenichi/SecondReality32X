@@ -29,5 +29,8 @@ void video_set_palette(const u16 *pal, int first, int n);
 void video_flip_request(void);      /* swap at the next VBlank */
 void video_flip_wait(void);         /* wait until the swap happened */
 int  video_is_ntsc(void);
+void video_flip(void);              /* request + wait */
+void video_fill(u8 c);              /* back buffer image = c (VDP fill) */
+void video_set_border(u8 c);        /* back buffer border line = c */
 
 #endif

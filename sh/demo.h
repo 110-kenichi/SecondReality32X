@@ -1,0 +1,39 @@
+/*
+ * Part runner (master SH2, sh/demo.c) and helpers for the parts.
+ *
+ * Each part has init() and frame(steps). The runner calls frame() once at
+ * the start of every VBlank with the number of 70 Hz frames that passed:
+ * the original runs one step per VGA retrace at 70 Hz, the 32X has 60 Hz,
+ * so steps = 70/60 per VBlank, accumulated without drift (AGENTS.md
+ * "70Hz -> 60Hz"). frame() returns 1 when the part has finished
+ * (the original part's own end condition).
+ */
+#ifndef DEMO_H
+#define DEMO_H
+
+#include "hw.h"
+
+typedef struct {
+    const char *name;
+    void (*init)(void);
+    int (*frame)(u32 steps70);
+} part_def;
+
+/* ROM data: SH2 address of directory entry i (common/sound_ipc.h) */
+const u8 *demo_data(u32 index, u32 *size);
+
+/* Music position heard now: order << 8 | row (sh/mixer.c s_ord_row) */
+u32 demo_mus_pos(void);
+/* "reached or passed" (AGENTS.md): position now >= order:row */
+int demo_mus_reached(u32 order, u32 row);
+
+/* Palette in the original's VGA form: 256 x RGB, 0..63 per component.
+ * demo_dac is the DAC as the part's setpalarea() calls left it;
+ * demo_dac_upload converts it to the 32X palette (5 bits: value >> 1). */
+extern u8 demo_dac[768];
+void demo_dac_upload(void);
+
+void beglogo_init(void);
+int beglogo_frame(u32 steps70);
+
+#endif

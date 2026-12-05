@@ -19,7 +19,7 @@ PYTHON ?= python3
 B      ?= build
 TARGET  = $(B)/sr32x.32x
 
-MDCFLAGS  = -m68000 -O2 -Icommon -fomit-frame-pointer -Wall -Wextra -std=c99 -ffreestanding -MMD -MP
+MDCFLAGS  = -m68000 -O2 -Icommon -fomit-frame-pointer -Wall -Wextra -std=c99 -ffreestanding -MMD -MP $(DEFS)
 MDASFLAGS = -x assembler-with-cpp -Imd -m68000 -Wa,--register-prefix-optional
 MDLDFLAGS = -T md/md.ld -nostdlib -Wl,--no-warn-rwx-segments
 
@@ -67,7 +67,7 @@ $(B)/sr32x.bin: $(B)/sr32x.elf
 	$(SHOBJC) -O binary $< $@
 
 # ---- ROM data area (common/sound_ipc.h DATA_BASE) ----
-$(B)/data.bin: tools/make_data.py tools/s3m_convert.py assets/music/MUSIC0.S3M
+$(B)/data.bin: tools/make_data.py tools/s3m_convert.py tools/readp.py assets/music/MUSIC0.S3M assets/images/SRTITLE.UP
 	$(PYTHON) tools/make_data.py $@ $(B)/datawork
 
 $(TARGET): $(B)/sr32x.bin $(B)/data.bin tools/fixrom.py

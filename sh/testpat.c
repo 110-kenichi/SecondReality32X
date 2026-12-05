@@ -26,17 +26,8 @@ static int is_solo(u32 kind)
     return kind >= TP_SOLO32 && kind <= TP_DMAFILL;
 }
 
-/* 32X VDP auto fill (ares md/m32x/vdp.cpp M32X::VDP::fill and io-internal.cpp,
- * register addresses as d32xr 32x.h:67-69, FEN = FBCTL bit 1 as 32x.h:92):
- *   FILLEN = words - 1 (8 bits: up to 256 words), FILADR = word address,
- *   writing FILDAT starts the fill; only the low 8 bits of the address count
- *   up, so one fill stays inside a 256-word block. FEN = 1 while it runs; the
- *   SH2 must not touch the frame buffer then. The image starts at word 0x100
- *   and is 32000 words = 125 blocks of 256. */
-#define MARS_VDP_FILLEN  MARS_REG16(0x104)
-#define MARS_VDP_FILADR  MARS_REG16(0x106)
-#define MARS_VDP_FILDAT  MARS_REG16(0x108)
-#define MARS_VDP_FEN     0x0002
+/* VDP auto fill registers: sh/hw.h. The image starts at word 0x100 and is
+ * 32000 words = 125 blocks of 256. */
 
 static void vdp_fill_image(u8 c)
 {

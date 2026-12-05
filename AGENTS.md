@@ -59,6 +59,20 @@ Second Reality (Future Crew, 1993) をメガドライブ + 32X へ移植する�
 - 待ち時間の換算も式を書く (例: `99 × 60/70 = 84.9 VBlank`)。
 - 追いつきの歩数には上限を付ける (描画が遅いと 1 回の処理が増えて悪循環になる)。
 
+## パートの移植 (2026-12-05)
+
+- 計画と順番は `docs/parts.md`。パートは `sh/part_*.c` に `init` / `frame(steps70)` を書き、
+  `sh/demo.c` の表に足す。`frame` は 70Hz のステップ数を受け取る (上の換算は
+  `sh/demo.c` がやる)。原作の終了条件で 1 を返す。
+- パレットは原作の VGA DAC (0..63) のまま `demo_dac[]` に書き、`demo_dac_upload()` で
+  32X へ (5bit = 値 >> 1)。フェードの式は原作の行をそのまま写し、行番号を書く。
+- 320x400 の画像は 1 行おき (0, 2, .. 398) に 200 ラインへ (`tools/make_data.py`
+  `convert_picture_400`、A1200 版 lbm2raw.py と同じ最近傍)。変換はオフライン。
+- 画面の全消去は VDP の fill (`video_fill`)。ピクセル系は 4 ピクセルを 32bit に詰めて書く。
+- 音楽位置の待ちは `demo_mus_reached(order,row)` (到達または通過)。
+- 確認: デモの ROM を ares で動かし、`tools/ares-capture.ps1` + Python で色の割合を
+  原作の画像と比べる。テスト画面は `make B=build/test DEFS=-DTESTPAT`。
+
 ## 2 つの SH2
 
 - マスター: フレームバッファ切替、パレット、68000 との受け渡し、パート進行、描画の一部。

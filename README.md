@@ -2,17 +2,20 @@
 
 Second Reality (Future Crew, 1993) のメガドライブ + 32X 移植 (作業中)。
 
-現在の段階: 32X の土台 (2 つの SH2 で 320x200 の 8bpp 画面を分担して描くテスト画面) と音楽 (MUSIC0、68000 がシーケンス、スレーブ SH2 が PWM で合成)。
+現在の段階: パートの移植 (BEGLOGO まで)。音楽は MUSIC0 (68000 がシーケンス、スレーブ SH2 が PWM で合成)。
+移植の計画は `docs/parts.md`。
 
 ## ビルド
 
 WSL に marsdev (`/opt/toolchains/mars`) を入れて:
 
 ```sh
-make -j8          # build/sr32x.32x
+make -j8          # build/sr32x.32x (デモ: START_PART のパートから)
+make B=build/test DEFS=-DTESTPAT -j8            # 計測用のテスト画面 (下)
+make B=build/p16 DEFS=-DSTART_PART=16 -j8       # 途中のパートから (番号は common/parts.h)
 ```
 
-## テスト画面の操作 (パッド 1)
+## テスト画面 (`-DTESTPAT`) の操作 (パッド 1)
 
 | ボタン | 動作 |
 |---|---|

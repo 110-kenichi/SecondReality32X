@@ -234,7 +234,7 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
     }
 }
 
-int m_main(void)
+int test_main(void)
 {
     volatile shared_block *sh = SHARED;
     split_params p = { DEF_MODE, DEF_BAND, DEF_IL_M, DEF_IL_S, DEF_WORK, DEF_PROFILE, 0, DEF_KIND };

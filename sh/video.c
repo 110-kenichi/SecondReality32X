@@ -55,3 +55,33 @@ int video_is_ntsc(void)
 {
     return (MARS_VDP_DISPMODE & MARS_NTSC_FORMAT) != 0;
 }
+
+void video_flip(void)
+{
+    video_flip_request();
+    video_flip_wait();
+}
+
+/* Whole image of the back buffer = c, by the VDP's auto fill (AGENTS.md:
+ * screen clears use the VDP fill, 3280 FRT counts on hardware against 6280
+ * for the master's 32-bit writes). 125 fills of 256 words. */
+void video_fill(u8 c)
+{
+    for (u32 b = 0; b < IMG_W * IMG_H / 512; b++) {
+        while (MARS_VDP_FBCTL & MARS_VDP_FEN) ;
+        MARS_VDP_FILLEN = 255;
+        MARS_VDP_FILADR = (u16)((IMG_BYTE >> 1) + b * 256);
+        MARS_VDP_FILDAT = (u16)(c << 8 | c);
+    }
+    while (MARS_VDP_FBCTL & MARS_VDP_FEN) ;
+}
+
+/* The line shown above and below the image (12 lines each) in the back
+ * buffer: colour index c. */
+void video_set_border(u8 c)
+{
+    volatile u32 *p = (volatile u32 *)(0x24000000 + BLACK_BYTE);
+    u32 w = c * 0x01010101u;
+    for (int i = 0; i < IMG_W / 4; i++)
+        p[i] = w;
+}

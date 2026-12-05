@@ -14,6 +14,10 @@ MUSIC0
 - converted with tools/s3m_convert.py (copied from SecondReality-A1200)
 - pan mask from the S3M channel settings (header 0x40 + channel):
   ST3 settings 0..7 = left, 8..15 = right
+
+BEGPIC
+- source: assets/images/SRTITLE.UP = reference/SecondReality/BEG/SRTITLE.UP
+  (the picture BEG.C draws), see convert_picture_400
 """
 import os
 import struct
@@ -61,8 +65,26 @@ def convert_music(name, src, tempo_patch):
     return data, pan, o_smp
 
 
+sys.path.insert(0, HERE)
+from readp import readp  # noqa: E402
+
+
+def convert_picture_400(name, src):
+    """An original 320x400 picture (*.UP, BEG/READP.C) for a 320x200 part:
+    palette as stored (VGA 0..63, 768 bytes) + every other line (0, 2, ..
+    398; nearest line, as the A1200 port's lbm2raw.py sy = oy * h / out_h).
+    The 400-line parts are shown at half height (design doc, 2026-12-04)."""
+    w, h, cols, pal, rows = readp(open(os.path.join(ROOT, src), 'rb').read())
+    assert (w, h) == (320, 400), (name, w, h)
+    pal = pal + bytes(768 - len(pal))
+    pix = b''.join(rows[2 * y] for y in range(200))
+    print(f'{name}: 320x400 -> 320x200, {cols} colours')
+    return pal + pix, 0, None          # read by the SH2 only
+
+
 entries = [
-    convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # DATA_MUSIC0
+    convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
+    convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
 ]
 
 head = 8 + 12 * len(entries)
@@ -72,7 +94,8 @@ dir_ = bytearray(struct.pack('>II', 0x53524431, len(entries)))
 for data, pan, read_end in entries:
     rom = DATA_BASE + first + len(body)
     # everything before the samples is read by the 68000 through its fixed window
-    assert rom + read_end <= MD_ROM_LIMIT, 'song header/patterns beyond the 68000 window'
+    if read_end is not None:
+        assert rom + read_end <= MD_ROM_LIMIT, 'song header/patterns beyond the 68000 window'
     dir_ += struct.pack('>IIB3x', rom, len(data), pan)
     body += data + b'\0' * ((-len(data)) % 16)
 out = dir_ + b'\0' * (first - head) + body

@@ -1,0 +1,88 @@
+# パートの移植計画
+
+原作のパート順は `reference/SecondReality/MAIN/U2.ASM:60-90` (exe 名) と
+`:789-907` (実行順)。番号は `common/parts.h` (A1200 版 `src/m2/parts/scenes.c` と同じ)。
+
+## 移植の順番 (軽いものから)
+
+音楽が MUSIC0 のパートを先に進める。MUSIC1 のパート (GLENZ 〜 JPLOGO) は、
+マスター → 68000 の曲切り替え (MUSIC1 を ROM に入れる、BEGLOGO の後に
+MUSIC1 をオーダー 0 から、U2.ASM:806-821) を作ってから。
+
+| 順 | パート | 理由 |
+|---|---|---|
+| 1 | BEGLOGO | 静止画 + パレットフェード。**済み** (`sh/part_beglogo.c`) |
+| 2 | ENDLOGO | 静止画のフラッシュ / フェード。BEGLOGO の道具 (.UP 読み込み、400→200、DAC) がそのまま使える |
+| 3 | ENDSCRL | 縦スクロール。640x400x16 → 320 幅への方法を決める必要あり (要相談) |
+| 4 | (曲切り替え) | MUSIC1 を ROM へ、マスター → 68000 の曲指定 |
+| 5 | MINVBALL | 512 ドット。ピクセル系の最初 (4 ピクセル 32bit 詰めの土台) |
+| 6 | TUNNELI | ドット + 表 |
+| 7 | RAYSCRL / MNTSCRL | オフセットリストで背景を書き換えるだけ。データ再利用可 |
+| 8 | PAM | FLI デコード (ROM 335 KB) |
+| 9 | ALKU | 400 ライン、テキストのフェード + 横スクロール |
+| 10 | LNS&ZOOM / PLZPART / 3DSINFLD | ピクセル演算の重いもの |
+| 11 | DDSTARS / JPLOGO / PANIC / CRED | 特殊な画面 (分割・ラッチコピー・行ズーム) |
+| 12 | TECHNO / U2A / U2E / GLENZ | ポリゴン系。マスターが塗り、スレーブが座標計算と音 (AGENTS.md) |
+
+## パートごとの表
+
+画面: 原作の画面。400 ラインのものは 1 行おきに 200 ラインにする
+(`tools/make_data.py convert_picture_400`、A1200 版 lbm2raw.py と同じ最近傍)。
+データ: 原作ディレクトリの主なファイル (バイト数は reference の実ファイル)。
+A1200: 再利用できる A1200 版のコード (`SecondReality-A1200/src/m2/parts/`)。
+処理の計算部分は使えるが、描画 (プラナー / c2p / Copper) は書き直し。
+
+| # | パート | 原作ソース | 画面 | 主なデータ | 処理の種類 | A1200 |
+|---|---|---|---|---|---|---|
+| 0 | ALKU | ALKU/ | 320x400 Mode X + CRTC スクロール | HOI.U 128,784 / FONA.UH 45,784 | 背景横スクロール + テキスト XOR フェード | alku.c |
+| 1 | U2A | VISU/ (U2A) | 320x200 4 ページ | VISU.LIB 100,421、U2ABG.UH 64,784 ほか | ポリゴン (面塗り / Gouraud) | u2a.c |
+| 2 | PAM | PAM/ | 320x200 | PRAX4.FLI 335,476 | FLI 再生 + パレットフェード | pam.c |
+| 3 | BEGLOGO | BEG/BEG.C | 320x400 | SRTITLE.UP 44,575 | 静止画 + パレットフェード | image.c |
+| 4 | GLENZ | GLENZ/ | 320x200 chunky | FC.UH 64,784、背景 65 KB | 透明ポリゴン (XOR 合成) | glenz.c |
+| 5 | TUNNELI | TUNNELI/ (Pascal) | 320x200 chunky | TUNNEL.DAT 35,328 / SINIT.DAT 12,292 | ドット | tunnel.c |
+| 6 | TECHNO | TECHNO/ | Mode X ページ + CRTC | TROLL.UP 70,718、円 32 KB | 干渉円 / ワイヤー / 画像 | techno.c |
+| 7 | PANIC | PANIC/ | 320x400 + ラッチコピー | MONSTER.U 64,000 | 画像のロール / メルト | panic.c |
+| 8 | MNTSCRL | FOREST/ | 320x200 chunky | 背景 64,778、POS 75 KB | オフセットリスト + 加算マスク | forest.c |
+| 9 | LNS&ZOOM | LENS/ | chunky + Mode X 回転 | LENS.U 64,000、表 35 KB、パス 19 KB | レンズ + 回転ズーム | lens.c |
+| 10 | PLZPART | PLZPART/ | Mode X | PSINI/LSINI.PRE 各 33,793 | プラズマ + テクスチャキューブ | plasma.c, plzcub.c |
+| 11 | MINVBALL | DOTS/ | 320x200 chunky | 実行時生成 | 512 ドットの物理 | dots.c |
+| 12 | RAYSCRL | WATER/ | 320x200 chunky | 背景 65 KB、WAT 74 KB | オフセットリスト | water.c |
+| 13 | 3DSINFLD | COMAN/ | Mode X | W1DTA/W2DTA.BIN 各 65,536、COMBG.UH 32,768 | 生成ループ (5,228 行) | sinus.c, theloop_*.c |
+| 14 | JPLOGO | JPLOGO/ | 320x400 + 行ズーム | ICEKNGDM.UP 58,566 | 回転シリンダー | jplogo.c |
+| 15 | DDSTARS (隠し) | DDSTARS/ | 2 プレーン OR | TEXTS.16 16,064 | 3D 星 + テキスト | ddstars.c |
+| 16 | ENDLOGO | END/ | 320x400 | PIC.UH 45,884 | 静止画のフラッシュ / フェード | end.c |
+| 17 | ENDSCRL | ENDSCRL/ | 640x400x16 | FONA.UH 45,784 | 縦スクロール | scroll.c |
+| 18 | U2E | VISU/ (U2E) | 320x200 4 ページ | 42 オブジェクト | ポリゴン | u2e.c |
+| 19 | CRED | CREDITS/ | 320x200 4 ページ + line compare | PIC*.LBM 21 枚 (各 15〜17 KB) + FONT | 分割画面 + パン | credits.c |
+
+注意 (A1200 の記録 `reference-prefinal`): reference のソースは最終版の少し前。
+CREDITS などは最終版と違う。違いがある所は C++ 版 (`XorJS/SecondRealityPlusPlus`)
+の `W32 PORT CHANGE` や `*_Data.cpp` を見る。
+
+## ROM の見積り
+
+32X の ROM は SH2 から 4 MB (0x02000000〜0x023FFFFF)。68000 は先頭 512 KB だけ
+(曲のヘッダとパターンはここに入れる、`docs/sound.md`)。
+
+| 中身 | おおよそ |
+|---|---|
+| プログラム + 目録 | 0.3 MB |
+| MUSIC0 (変換後) | 0.53 MB (原作 S3M 391,312) |
+| MUSIC1 | 原作 S3M 600,860 → 変換後 0.8 MB 前後 (見込み) |
+| PAM の FLI | 0.33 MB |
+| 静止画・背景・表 (上の表の合計) | 約 1.5 MB |
+
+合計 3.5 MB 前後で 4 MB に収まる見込み。超える場合は画像を圧縮して SH2 で展開する。
+
+## パートの土台 (`sh/demo.c`)
+
+- `common/parts.h`: パート番号、`START_PART` (どこから始めるか)、
+  パートごとの曲の開始オーダー (A1200 版 main.c `start_pos` と同じ)。
+- `sh/demo.c`: マスター SH2 のパート進行。VBlank ごとに 70Hz のステップ数
+  (`acc += VBlank数 × 7; steps = acc / 6`、70/60 = 7/6) を `frame(steps)` に渡す。
+  `frame` が 1 を返したら次のパート。未移植のパートで止まる (画面はそのまま、音楽は続く)。
+- `demo_mus_reached(order,row)`: 音楽位置の待ちは「到達または通過」。
+- `demo_dac[768]`: 原作の VGA DAC (0..63) をそのまま持ち、`demo_dac_upload()` で
+  32X のパレット (5bit = 値 >> 1) へ。パレット計算は原作の式のまま書ける。
+- 音楽: 68000 が起動時に `start_order[START_PART]` から鳴らす (`md/main.c`)。
+  パートから曲を切り替える経路はまだ無い (上の順 4)。

@@ -13,6 +13,7 @@
 #include "music.h"
 #include "sound_ipc.h"
 #include "common.h"
+#include "parts.h"
 
 static volatile u16 *const comm8 = (volatile u16 *)MARS_COMM8;
 static volatile u16 *const vdp_ctrl = (volatile u16 *)VDP_CTRL_PORT;
@@ -54,7 +55,12 @@ void main(void)
     backdrop(0x00EE);                       /* yellow: waiting for the mixer */
     sound_wait_ready();
     backdrop(0x0000);                       /* black: running */
+#ifdef TESTPAT
     zplaysong(0);
+#else
+    static const u8 start_order[PART_COUNT] = PART_START_ORDER_INIT;
+    zplaysong(start_order[START_PART]);     /* common/parts.h */
+#endif
     sound_start_song(song, pan);
 
     u16 vblank = 0;

@@ -15,6 +15,7 @@ typedef signed long s32;
 
 /* SH2 address space: 0x0xxxxxxx is cached, 0x2xxxxxxx is cache-through. */
 #define CACHE_THROUGH(p)   ((void *)((u32)(p) | 0x20000000))
+#define ROM_SH2_BASE       0x02000000UL     /* cartridge ROM, cached */
 
 #define MARS_REG16(off)    (*(volatile u16 *)(0x20004000 + (off)))
 #define MARS_REG32(off)    (*(volatile u32 *)(0x20004000 + (off)))
@@ -38,6 +39,16 @@ typedef signed long s32;
 
 #define MARS_VDP_DISPMODE  MARS_REG16(0x100)
 #define MARS_VDP_FBCTL     MARS_REG16(0x10A)
+/* 32X VDP auto fill (ares md/m32x/vdp.cpp M32X::VDP::fill and io-internal.cpp,
+ * register addresses as d32xr 32x.h:67-69, FEN = FBCTL bit 1 as 32x.h:92):
+ *   FILLEN = words - 1 (8 bits: up to 256 words), FILADR = word address,
+ *   writing FILDAT starts the fill; only the low 8 bits of the address count
+ *   up, so one fill stays inside a 256-word block. FEN = 1 while it runs; the
+ *   SH2 must not touch the frame buffer then. */
+#define MARS_VDP_FILLEN  MARS_REG16(0x104)
+#define MARS_VDP_FILADR  MARS_REG16(0x106)
+#define MARS_VDP_FILDAT  MARS_REG16(0x108)
+#define MARS_VDP_FEN     0x0002
 #define MARS_CRAM          ((volatile u16 *)0x20004200)
 #define MARS_FRAMEBUFFER   ((volatile u16 *)0x24000000)
 
