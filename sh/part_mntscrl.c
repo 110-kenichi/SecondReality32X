@@ -133,6 +133,10 @@ static u32 *ent;               /* dis | bgv << 16 | val << 24 (one word, see
 static u16 *off[3], *wlog;
 #define NW ((FONT_W * FONT_H + 31) / 32)   /* words of a font pixel bit set */
 static u32 chgb[NW], has[3][NW];        /* bit 31 of word w = pixel 32 w */
+/* bit of pixel f in its word: a table, as the SH2 has no shift by a
+ * register amount (gcc calls __lshrsi3; 2026-12-05 hardware: the marking
+ * at the move took about 4000 counts, S 12556 - 2 x T 4193) */
+static u32 bitm[32];
 #define ENT_DI(v)  ((v) & 0xFFFF)
 #define ENT_VAL(v) ((v) >> 24)
 static u32 n_log, log_max;
@@ -141,6 +145,7 @@ static u8 ran;                  /* bits: lists that had their first pass */
 #ifdef PART_PROF
 static u32 n_log_last;
 static u16 t_scr, n_scr_chg;    /* the last scr: FRT counts, pixels changed */
+static u16 t_mark;              /* the last marking of changed pixels */
 #endif
 #define NFP (FONT_W * FONT_H)   /* font pixels */
 #ifndef LOAD_BE32               /* the SH2 is big-endian (a host test sets it) */
@@ -206,8 +211,11 @@ static void scr(void)                       /* READ2.PAS:56-91 */
          * old[f] != old[f + 1] (f = 0..NFP-2; NFP-1 gets old[NFP] = 0 and
          * then the column copy), and the 31 column pixels. 4 bytes at a
          * time: w = old[f..f+3], (w << 8 | old[f+4]) = old[f+1..f+4]. */
+#ifdef PART_PROF
+        u16 tm = frt_read();
+#endif
         const u8 *p = font;
-#define CHG(f) (chgb[(f) >> 5] |= 0x80000000u >> ((f) & 31))
+#define CHG(f) (chgb[(f) >> 5] |= bitm[(f) & 31])
         for (u32 i = 0; i < NW; i++)
             chgb[i] = 0;
         u32 f = 0;
@@ -228,6 +236,9 @@ static void scr(void)                       /* READ2.PAS:56-91 */
         for (int r = 0; r < FONT_H; r++)    /* the 31 column pixels */
             CHG((u32)(r * FONT_W + 236));
 #undef CHG
+#ifdef PART_PROF
+        t_mark = (u16)(frt_read() - tm);
+#endif
         fpos++;                             /* move font[1] -> font[0] */
         for (int r = 0; r < FONT_H; r++)
             font[r * FONT_W + 236] = fbuf[r * FBUF_W + scp];
@@ -279,11 +290,13 @@ void mntscrl_init(void)
             }
         }
         off[k][NFP] = (u16)e;
+        for (u32 i = 0; i < 32; i++)
+            bitm[i] = 0x80000000u >> i;
         for (u32 i = 0; i < NW; i++)
             has[k][i] = 0;
         for (u32 f = 0; f < NFP; f++)
             if (off[k][f + 1] > off[k][f])
-                has[k][f >> 5] |= 0x80000000u >> (f & 31);
+                has[k][f >> 5] |= bitm[f & 31];
     }
     n_log = 0; log_full = 0; ran = 0;
     for (int i = 0; i < FBUF_W * FONT_H; i++) {              /* :112-119 */
@@ -436,6 +449,7 @@ int mntscrl_frame(u32 steps70)
     q = buf;
     q = text_str(q, "T"); q = text_udec(q, t_scr, 5);
     q = text_str(q, " K"); q = text_udec(q, n_scr_chg, 5);
+    q = text_str(q, " M"); q = text_udec(q, t_mark, 5);
     text_draw(4, 2 + 2 * TEXT_CH, buf);
 #endif
     demo_dac_upload();
