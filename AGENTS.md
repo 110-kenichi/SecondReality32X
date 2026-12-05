@@ -68,6 +68,8 @@ Second Reality (Future Crew, 1993) をメガドライブ + 32X へ移植する�
   32X へ (5bit = 値 >> 1)。フェードの式は原作の行をそのまま写し、行番号を書く。
 - 320x400 の画像は 1 行おき (0, 2, .. 398) に 200 ラインへ (`tools/make_data.py`
   `convert_picture_400`、A1200 版 lbm2raw.py と同じ最近傍)。変換はオフライン。
+- 640 幅の画面 (ENDSCRL) はユーザー決定 (2026-12-05「ENDSCRL の画面の作り方は A で」):
+  横は 2 ドットを 1 ドット (2 色の平均の色)、縦は 1 行おき。
 - 画面の全消去は VDP の fill (`video_fill`)。ピクセル系は 4 ピクセルを 32bit に詰めて書く。
 - 音楽位置の待ちは `demo_mus_reached(order,row)` (到達または通過)。
 - 確認: デモの ROM を ares で動かし、`tools/ares-capture.ps1` + Python で色の割合を

@@ -9,7 +9,7 @@
  *
  * The original screen is 640x400, 16 colours, colours 1..3 grey 20/40/60
  * (MAIN.C:21-41; the font uses values 0..3 only). The 32X shows 320 pixels
- * across, so (user's choice A, relayed 2026-12-05):
+ * across, so (user decision 2026-12-05: "ENDSCRL の画面の作り方は A で"):
  *   - across: two original pixels a, b become one, colour a*4+b, whose
  *     palette entry is the average of the two greys;
  *   - down: every other original scan line (0, 2, 4, ..), as the 400-line
