@@ -1,0 +1,23 @@
+/*
+ * Work the master hands to the slave SH2 during a part (design doc, load
+ * sharing: MNTSCRL / RAYSCRL split their pixels, 2026-12-05). One job at a
+ * time: job_post() publishes it in the shared block (cache-through), the
+ * slave runs it (sh/slave.c) and reports its number back; job_wait()
+ * waits for that. The slave's PWM mixer keeps running in its interrupts.
+ */
+#ifndef JOB_H
+#define JOB_H
+
+#include "hw.h"
+
+enum {
+    JOB_PURGE = 1,          /* purge the slave's cache (new tables in SDRAM) */
+    JOB_MNT_SCR,            /* MNTSCRL: the slave's half of one scr */
+    JOB_MNT_REPLAY          /* MNTSCRL: the slave's half of the replay */
+};
+
+void job_post(u32 kind, u32 a, const void *b);
+void job_wait(void);
+u32  job_slave_ticks(void);     /* FRT counts the slave's last job took */
+
+#endif

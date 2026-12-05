@@ -33,7 +33,9 @@ typedef struct {
     /* written by the master only */
     split_params p;
     u32 m_frame;            /* frame number; written last, after p */
-    u32 m_pad[16 - 9];
+    u32 m_job;              /* sh/job.c: job number; written last */
+    u32 m_job_kind, m_job_a, m_job_b;
+    u32 m_pad[16 - 13];
     /* written by the slave only */
     u32 s_frame;            /* = m_frame when the slave finished its lines */
     u32 s_ticks;            /* slave render time, FRT ticks (includes the
@@ -53,7 +55,9 @@ typedef struct {
     u32 s_ord_row;          /* as heard: np_ord << 16 | np_row << 8 | np_zplus */
     u32 s_zinfo;            /* as heard: np_zinfo << 8 | playing */
     u32 s_tick_count;       /* tick records played (np_zframe-like) */
-    u32 s_pad[16 - 9];
+    u32 s_job_done;         /* = m_job when the slave finished that job */
+    u32 s_job_ticks;        /* FRT counts that job took */
+    u32 s_pad[16 - 11];
 } shared_block;
 
 extern shared_block g_shared;

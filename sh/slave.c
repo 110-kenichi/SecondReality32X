@@ -2,13 +2,17 @@
  * Slave SH2: the PWM mixer (sh/mixer.c, runs in the DMA / CMD interrupts)
  * and the slave's share of drawing: render the slave's lines of each frame
  * the master publishes, then report the frame number and the render time
- * (shared.h).
+ * (shared.h); and the jobs a part hands it (sh/job.h).
  */
 #include "hw.h"
 #include "shared.h"
 #include "frt.h"
 #include "testpat.h"
 #include "mixer.h"
+#include "job.h"
+#include "demo.h"
+
+#define SH2_CCR (*(volatile u8 *)0xFFFFFE92)   /* sh/start.s CacheControl */
 
 void s_main(void)
 {
@@ -17,9 +21,24 @@ void s_main(void)
 
     frt_init();
     mixer_init();
+    u32 last_job = 0;
     for (;;) {
-        u32 f;
-        while ((f = sh->m_frame) == last) ;
+        u32 f, j = sh->m_job;
+        if (j != last_job) {                /* a part's job (sh/job.h) */
+            u32 kind = sh->m_job_kind, a = sh->m_job_a;
+            const void *b = (const void *)sh->m_job_b;
+            u16 t0 = frt_read();
+            if (kind == JOB_PURGE)
+                SH2_CCR = 0x11;             /* purge, cache on (start.s) */
+            else if (kind == JOB_MNT_SCR || kind == JOB_MNT_REPLAY)
+                mntscrl_slave(kind, a, b);
+            sh->s_job_ticks = (u16)(frt_read() - t0);
+            last_job = j;
+            sh->s_job_done = j;
+            continue;
+        }
+        if ((f = sh->m_frame) == last)
+            continue;
         last = f;
 
         split_params p;

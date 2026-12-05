@@ -90,6 +90,7 @@
 #include "demo.h"
 #include "video.h"
 #include "work.h"
+#include "job.h"
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
@@ -127,10 +128,11 @@ static int phase, fadeout, quit, armed, flip_pending;
  *                           (off[k][FONT_W*FONT_H] = the end)
  *   chgb[] (static)         bit per font pixel: the last move changed it
  *   has[k][] (static)       bit per font pixel: list k has entries for it
- *   wlog[]                  entries written this frame (n_log, log_max) */
+ *   wl[c].log                entries CPU c wrote this frame (the rest of
+ *                           part_work, half each) */
 static u32 *ent;               /* dis | bgv << 16 | val << 24 (one word, see
                                  * "Fifth version") */
-static u16 *off[3], *wlog;
+static u16 *off[3];
 #define NW ((FONT_W * FONT_H + 31) / 32)   /* words of a font pixel bit set */
 static u32 chgb[NW], has[3][NW];        /* bit 31 of word w = pixel 32 w */
 /* bit of pixel f in its word: a table, as the SH2 has no shift by a
@@ -139,12 +141,26 @@ static u32 chgb[NW], has[3][NW];        /* bit 31 of word w = pixel 32 w */
 static u32 bitm[32];
 #define ENT_DI(v)  ((v) & 0xFFFF)
 #define ENT_VAL(v) ((v) >> 24)
-static u32 n_log, log_max;
-static u8 log_full;             /* bits: lists to copy whole (log full) */
+/* Two SH2s (design doc, load sharing, 2026-12-05 user: "設計書を直して2つの
+ * SH2 で分ける"): font pixel words 0..nw_split-1 (their entries, in every
+ * list) are the master's, the rest the slave's. Each CPU writes only its
+ * own entries and screen pixels, and keeps its own log. The slave reads
+ * what the master changes (the font window, chgb[]) cache-through; the
+ * tables it only reads (off, has, its ent) after a cache purge at the
+ * start of the part (JOB_PURGE). */
+typedef struct {
+    u16 *log;                   /* entries written this frame */
+    u32 n, max;
+    u8 full;                    /* bits: lists to copy whole (log full) */
+} wlog_t;
+static wlog_t wl[2];            /* [0] master, [1] slave (only the slave
+                                 * touches it after init) */
+static u32 nw_split;
 static u8 ran;                  /* bits: lists that had their first pass */
 #ifdef PART_PROF
 static u32 n_log_last;
-static u16 t_scr, n_scr_chg;    /* the last scr: FRT counts, pixels changed */
+static u16 t_scr, n_scr_chg;    /* the last scr: FRT counts, pixels changed
+                                 * (the master's half) */
 static u16 t_mark;              /* the last marking of changed pixels */
 #endif
 #define NFP (FONT_W * FONT_H)   /* font pixels */
@@ -152,59 +168,110 @@ static u16 t_mark;              /* the last marking of changed pixels */
 #define LOAD_BE32(p) (*(const u32 *)(p))
 #endif
 
-/* entry e of list sss: value from font pixel f (READ2.PAS putrouts:
+/* entry e: value from font pixel value fv (READ2.PAS putrouts:
  * background + font value) */
-static inline u16 *put(u32 e, u8 fv, volatile u8 *fb, u16 *lg)
+static inline u16 *put(u32 e, u8 fv, volatile u8 *fb, u16 *lg, wlog_t *L,
+                       u32 k)
 {
     u32 v = ent[e];
     u8 c = (u8)((v >> 16) + fv);
     if (c != ENT_VAL(v)) {
         ent[e] = (v & 0x00FFFFFFu) | (u32)c << 24;
         fb[ENT_DI(v)] = c;
-        if (lg < wlog + log_max)
+        if (lg < L->log + L->max)
             *lg++ = (u16)e;
         else
-            log_full |= (u8)(1 << sss);
+            L->full |= (u8)(1 << k);
     }
     return lg;
 }
 
-static void scr(void)                       /* READ2.PAS:56-91 */
+/* list k, the font pixel words of CPU cpu: fnt = the font window, cb =
+ * chgb (both cache-through for the slave) */
+static void scr_half(int cpu, u32 k, const u8 *fnt, const volatile u32 *cb,
+                     int first)
 {
-#ifdef PART_PROF
-    u16 ts = frt_read();
-    u32 n0 = n_log;
-#endif
+    wlog_t *L = &wl[cpu];
     volatile u8 *fb = IMG_LINE(0);
-    const u16 *o = off[sss];
-    const u8 *fnt = font;
-    u16 *lg = wlog + n_log;
-    if (!(ran & (1 << sss))) {              /* first pass: every entry */
-        ran |= (u8)(1 << sss);
-        for (u32 f = 0; f < NFP; f++)
+    const u16 *o = off[k];
+    u32 w0 = cpu ? nw_split : 0, w1 = cpu ? NW : nw_split;
+    u16 *lg = L->log + L->n;
+    if (first) {                            /* first pass: every entry */
+        u32 f1 = w1 * 32 < NFP ? w1 * 32 : NFP;
+        for (u32 f = w0 * 32; f < f1; f++)
             for (u32 e = o[f]; e < o[f + 1]; e++)
-                lg = put(e, fnt[f], fb, lg);
+                lg = put(e, fnt[f], fb, lg, L, k);
     } else {                                /* only the moved font pixels */
-        const u32 *hk = has[sss];           /* ... that list sss maps */
-        for (u32 wi = 0; wi < NW; wi++) {
-            u32 m = chgb[wi] & hk[wi];
+        const u32 *hk = has[k];             /* ... that list k maps */
+        for (u32 wi = w0; wi < w1; wi++) {
+            u32 m = cb[wi] & hk[wi];
             u32 f = wi * 32;
             while (m) {
                 while (!(m & 0xFF000000u)) { m <<= 8; f += 8; }
                 if (m & 0x80000000u) {
                     u32 e = o[f], e1 = o[f + 1];
+                    u8 fv = fnt[f];
                     for (; e < e1; e++)
-                        lg = put(e, fnt[f], fb, lg);
+                        lg = put(e, fv, fb, lg, L, k);
                 }
                 m <<= 1;
                 f++;
             }
         }
     }
-    n_log = (u32)(lg - wlog);
+    L->n = (u32)(lg - L->log);
+}
+
+/* after the flip: the other buffer gets the CPU's entries the last frame
+ * changed (its log); after this it equals val[] there */
+static void replay_half(int cpu)
+{
+    wlog_t *L = &wl[cpu];
+    volatile u8 *fb = IMG_LINE(0);
+    for (u32 i = 0; i < L->n; i++) {
+        u32 v = ent[L->log[i]];
+        fb[ENT_DI(v)] = (u8)ENT_VAL(v);
+    }
+    if (L->full) {                          /* log was full: whole lists */
+        u32 w0 = cpu ? nw_split : 0, w1 = cpu ? NW : nw_split;
+        u32 f0 = w0 * 32, f1 = w1 * 32 < NFP ? w1 * 32 : NFP;
+        for (int k = 0; k < 3; k++) {
+            if (!(L->full & (1 << k)))
+                continue;
+            for (u32 e = off[k][f0]; e < off[k][f1]; e++)
+                fb[ENT_DI(ent[e])] = (u8)ENT_VAL(ent[e]);
+        }
+    }
+    L->n = 0;
+    L->full = 0;
+}
+
+/* jobs for the slave (sh/slave.c): a = list | first << 8, b = the font
+ * window (cache-through) */
+void mntscrl_slave(u32 kind, u32 a, const void *b)
+{
+    if (kind == JOB_MNT_SCR)
+        scr_half(1, a & 0xFF, (const u8 *)b,
+                 (const volatile u32 *)CACHE_THROUGH(chgb), (a >> 8) & 1);
+    else if (kind == JOB_MNT_REPLAY)
+        replay_half(1);
+}
+
+static void scr(void)                       /* READ2.PAS:56-91 */
+{
+#ifdef PART_PROF
+    u16 ts = frt_read();
+    u32 n0 = wl[0].n;
+#endif
+    u32 k = sss;
+    int first = !(ran & (1 << k));
+    ran |= (u8)(1 << k);
+    job_post(JOB_MNT_SCR, k | (u32)first << 8, CACHE_THROUGH(font));
+    scr_half(0, k, font, chgb, first);
+    job_wait();
 #ifdef PART_PROF
     t_scr = (u16)(frt_read() - ts);
-    n_scr_chg = (u16)(n_log - n0);
+    n_scr_chg = (u16)(wl[0].n - n0);
 #endif
     if (sss == 2) {
         /* font pixels the move changes: new[f] = old[f + 1], so f with
@@ -273,11 +340,16 @@ void mntscrl_init(void)
     ent = take(&w, n * 4);
     for (int k = 0; k < 3; k++)
         off[k] = take(&w, (NFP + 1) * 2);
-    wlog = (u16 *)w;
     u8 *wend = (u8 *)part_work + PART_WORK_BYTES;
-    if (w + 2048 > wend)                    /* too small: stop */
+    if (w + 4096 > wend)                    /* too small: stop */
         for (;;) video_set_border(255);
-    log_max = (u32)(wend - w) / 2;
+    u32 lmax = (u32)(wend - w) / 4;         /* entries per CPU log */
+    for (int c = 0; c < 2; c++) {
+        wl[c].log = (u16 *)w + c * lmax;
+        wl[c].max = lmax;
+        wl[c].n = 0;
+        wl[c].full = 0;
+    }
     u32 e = 0;
     for (int k = 0; k < 3; k++) {           /* POSn.DAT: count, offsets */
         const u16 *p = (const u16 *)demo_data(DATA_POSI1 + k, 0);
@@ -298,7 +370,20 @@ void mntscrl_init(void)
             if (off[k][f + 1] > off[k][f])
                 has[k][f >> 5] |= bitm[f & 31];
     }
-    n_log = 0; log_full = 0; ran = 0;
+    {   /* split: half of all entries on each CPU, at a word boundary */
+        u32 acc = 0;
+        nw_split = NW;
+        for (u32 wi = 0; wi < NW; wi++) {
+            u32 f1 = wi * 32 + 32 < NFP ? wi * 32 + 32 : NFP;
+            for (int k = 0; k < 3; k++)
+                acc += (u32)(off[k][f1] - off[k][wi * 32]);
+            if (acc * 2 >= n) {
+                nw_split = wi + 1;
+                break;
+            }
+        }
+    }
+    ran = 0;
     for (int i = 0; i < FBUF_W * FONT_H; i++) {              /* :112-119 */
         u8 v = o2[i];
         fbuf[i] = v ? (u8)(v + 128) : 0;
@@ -323,6 +408,8 @@ void mntscrl_init(void)
     }
     phase = 0; y = 0; sss = 0; scp = 0; fp = 0;
     fadeout = quit = armed = flip_pending = 0;
+    job_post(JOB_PURGE, 0, 0);              /* the slave drops old lines */
+    job_wait();
 }
 
 /* one waitr of the original; 1 = quit */
@@ -394,24 +481,13 @@ int mntscrl_frame(u32 steps70)
 #ifdef PART_PROF
         tw = frt_read();
 #endif
-        /* the other buffer is now the back buffer: it lacks the entries
-         * the last frame changed (the log); after this it equals val[] */
-        volatile u8 *fb = IMG_LINE(0);
-        for (u32 i = 0; i < n_log; i++) {
-            u32 e = wlog[i];
-            fb[ENT_DI(ent[e])] = (u8)ENT_VAL(ent[e]);
-        }
-        for (int k = 0; k < 3; k++) {       /* log was full: whole lists */
-            if (!(log_full & (1 << k)))
-                continue;
-            for (u32 e = off[k][0]; e < off[k][NFP]; e++)
-                fb[ENT_DI(ent[e])] = (u8)ENT_VAL(ent[e]);
-        }
-    }
 #ifdef PART_PROF
-    n_log_last = n_log;
+        n_log_last = wl[0].n;
 #endif
-    n_log = 0; log_full = 0;
+        job_post(JOB_MNT_REPLAY, 0, 0);
+        replay_half(0);
+        job_wait();
+    }
     if (fpos >= FWIN_SLIDE) {               /* the font window back to 0 */
         u8 *d = fwin;
         for (u32 k = 0; k < FONT_N; k++)
@@ -431,7 +507,8 @@ int mntscrl_frame(u32 steps70)
 #ifdef PART_PROF
     /* FRT counts (1.39 us, 12000 = 1 VBlank): W the flip wait, R the last
      * frame's changes into this buffer, S the steps (scr), X the worst S;
-     * C pixels changed the last frame */
+     * C pixels the master changed the last frame; T, K the master's half
+     * of the last scr with the wait for the slave */
     static u16 smax;
     u16 t2 = frt_read();
     if ((u16)(t2 - t1) > smax) smax = (u16)(t2 - t1);
@@ -451,6 +528,12 @@ int mntscrl_frame(u32 steps70)
     q = text_str(q, " K"); q = text_udec(q, n_scr_chg, 5);
     q = text_str(q, " M"); q = text_udec(q, t_mark, 5);
     text_draw(4, 2 + 2 * TEXT_CH, buf);
+    /* Q the slave's last job (its half of the last scr), N the word the
+     * split is at (of NW = 230) */
+    q = buf;
+    q = text_str(q, "Q"); q = text_udec(q, job_slave_ticks(), 5);
+    q = text_str(q, " N"); q = text_udec(q, nw_split, 3);
+    text_draw(4, 2 + 3 * TEXT_CH, buf);
 #endif
     demo_dac_upload();
 #ifdef PART_PROF
