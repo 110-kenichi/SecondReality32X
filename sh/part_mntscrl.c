@@ -91,6 +91,7 @@
 #include "video.h"
 #include "work.h"
 #include "job.h"
+#include "split.h"
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
@@ -145,8 +146,7 @@ static u32 bitm[32];
 #define ENT_VAL(v) ((v) >> 24)
 /* Two SH2s (design doc, load sharing, 2026-12-05 user: "設計書を直して2つの
  * SH2 で分ける"). Font pixel words are taken one at a time: the master from
- * word 0 up, the slave from word NW-1 down, until they meet (cur_lo /
- * cur_hi below). A fixed half each (words 0..68 / 69..229, the entries
+ * word 0 up, the slave from word NW-1 down, until they meet (sh/split.h). A fixed half each (words 0..68 / 69..229, the entries
  * halved) was slower: the slave's PWM mixer interrupt (one buffer about
  * every VBlank) stops it for about 4400..4900 counts, and the master
  * waited for it (2026-12-05 hardware: P 1810 / V 6715 when the interrupt
@@ -171,72 +171,8 @@ typedef struct {
 } wlog_t;
 static wlog_t wl[2];            /* [0] master, [1] slave (only the slave
                                  * touches it after init) */
-/* word claims, cache-through (CUR(x)), each tagged with the job number
- * (bits 31..16, the low 16 bits of job_post's number): the master takes
- * unit w after cur_lo = w + 1 if then cur_hi (of this job) > w; the slave
- * takes unit c after cur_hi = c if then cur_lo is of its job and <= c.
- * So never both (each reads the other's claim after writing its own).
- * The master does not wait for a slave that took nothing: when it took
- * every unit, any later claim of the slave fails, so the master goes on
- * (2026-12-05 hardware, 743ca46: T 6266 with P 3236, V 1980: the master
- * waited about 3000 counts for a slave that was in its mixer interrupt
- * when the job came, A 3430). When the slave took units, the master waits
- * for s_from (of this job: the slave did units s_from..n-1) and does the
- * unit both backed off from. A job the slave comes to late (a newer one
- * is posted) does nothing: its tags no longer match. */
-static u32 cur_lo, cur_hi, s_from;
-static u32 jtag;                            /* master: this job's tag << 16 */
-#define CUR(x) (*(volatile u32 *)CACHE_THROUGH(&(x)))
+#define CUR(x) SPLIT_CT(x)
 #define CBU    ((volatile u32 *)CACHE_THROUGH(chgb))
-#define TAG(v) ((v) & 0xFFFF0000u)
-#define NUM(v) ((v) & 0xFFFFu)
-/* units 0..n-1; DO runs with u = the unit. Master (tag 0 unused): the
- * value is the first unit it did not take. Slave (tag = its job's tag):
- * FIN runs after its units, before it reports s_from. */
-#define SPLIT(cpu, tag, n, DO, FIN) ({                                  \
-    u32 w_;                                                             \
-    if ((cpu) == 0) {                                                   \
-        for (w_ = 0; w_ < (n); w_++) {                                  \
-            CUR(cur_lo) = jtag | (w_ + 1);                              \
-            u32 h_ = CUR(cur_hi);                                       \
-            if (TAG(h_) == jtag && w_ >= NUM(h_))                       \
-                break;                                                  \
-            { u32 u = w_; DO; }                                         \
-        }                                                               \
-    } else {                                                            \
-        for (w_ = (n); w_ > 0; w_--) {                                  \
-            u32 u = w_ - 1;                                             \
-            CUR(cur_hi) = (tag) | u;                                    \
-            u32 l_ = CUR(cur_lo);                                       \
-            if (TAG(l_) != (tag) || u < NUM(l_))                        \
-                break;                                                  \
-            DO;                                                         \
-        }                                                               \
-        FIN;                                                            \
-        CUR(s_from) = (tag) | w_;                                       \
-    }                                                                   \
-    w_; })
-/* master, after its SPLIT returned w of n */
-#define SPLIT_REST(w, n, DO) do {                                       \
-    if ((w) < (n)) {                    /* the slave took units */      \
-        u32 f_;                                                         \
-        while (TAG(f_ = CUR(s_from)) != jtag)                           \
-            ;                                                           \
-        for (u32 u = (w); u < NUM(f_); u++) { DO; }                     \
-    }                                                                   \
-} while (0)
-static void split_post(u32 kind, u32 a, const void *b, u32 n)
-{
-    jtag = (job_next() & 0xFFFF) << 16;
-    CUR(cur_lo) = jtag;
-    CUR(cur_hi) = jtag | n;
-#ifndef MNT_ONE_CPU     /* measurement build: the master does every unit */
-    job_post(kind, a, b);
-#else
-    (void)kind; (void)a; (void)b;
-#endif
-    cache_purge();      /* what the slave wrote in the jobs before */
-}
 static u8 ran;                  /* bits: lists that had their first pass */
 static u32 gen;                 /* replays done (see mntscrl_slave) */
 #ifdef PART_PROF
@@ -379,7 +315,7 @@ static u32 s_scr_v, s_scr_i, s_scr_z;   /* the slave's last SCR job: FRT
 static u32 gen_seen;            /* the slave's: the gen its log is of */
 RAMCODE void mntscrl_slave(u32 kind, u32 a, const void *b, u32 seq)
 {
-    u32 tag = (seq & 0xFFFF) << 16;
+    u32 tag = SPLIT_SLAVE_TAG(seq);
     cache_purge();      /* what the master wrote before the job */
     if (kind == JOB_MNT_SCR) {
         if ((a >> 16) != gen_seen) {

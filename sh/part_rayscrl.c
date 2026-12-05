@@ -44,6 +44,13 @@
  * the other buffer gets the logged entries. If the log is full, the other
  * buffer gets every entry of the lists that frame used (slow, but the
  * same picture). fbuf moves by a pointer (fwin + fpos) instead of a copy.
+ * Two SH2s as MNTSCRL (sh/split.h; 2026-12-05 user: "MNTSCRL はこれで完了。
+ * 同じ仕組みを RAYSCRL に入れて"): each list is cut into chunks of CHUNK
+ * entries (chf[] has the text offset at the start of each), and the
+ * master takes chunks from the first up, the slave from the last down.
+ * Each CPU writes its own log; the replay after the flip shares both logs
+ * in pieces of 32 entries. Both purge their cache at the start of each
+ * job, so val[] and the logs are read cached.
  * Amiga port (src/m2/parts/water.c:50-118): it draws into fast RAM and
  * copies only the 32-pixel columns with list points to the planar screen;
  * the 32X frame buffer is chunky, so writing only the changed pixels
@@ -52,9 +59,13 @@
 #include "demo.h"
 #include "video.h"
 #include "work.h"
+#include "job.h"
+#include "split.h"
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
+#include "shared.h"
+#include "mixer.h"
 #endif
 
 #define DATA_BKG      14        /* palette 768 (not used) + pixels 64000 */
@@ -65,6 +76,7 @@
 #define FONT_W        400
 #define MAX_SCR       2         /* scr calls per frame (normally 1 or 2) */
 #define SKIP          0xFFFFu
+#define CHUNK         128       /* entries a unit of the split */
 
 static const u8 *bg, *mpal, *mfont;
 /* fbuf = fwin + fpos; the move one byte left (:183) is fpos + 1. The byte
@@ -80,13 +92,24 @@ static u8 pal[769], tmppal[769];
 static u16 scp, sss, y, fp;
 static u32 co;
 static int phase, fadeout, quit, armed, flip_pending;
-static u32 *list[3], n_ent[3];
+static u32 *list[3], n_ent[3], n_ch[3];
+static u16 *chf[3];             /* per chunk: text offset before it */
 static u8 *val;                 /* per entry (all lists), see above */
-static u16 *wlog;               /* entry numbers written this frame */
-static u32 n_log, log_max;
-static u8 log_full;             /* bits: lists to copy whole (log full) */
+typedef struct {
+    u16 *log;                   /* entry numbers written this frame */
+    u32 n, max;
+    u8 full;                    /* bits: lists to copy whole (log full) */
+} wlog_t;
+static wlog_t wl[2];            /* [0] master, [1] slave */
+static u32 gen;                 /* replays done (see rayscrl_slave) */
+static u32 gen_seen;            /* the slave's: the gen its log is of */
+#define CT(x) SPLIT_CT(x)
 #ifdef PART_PROF
 static u32 n_log_last;
+static u16 t_scr, t_own, n_scr_chg;     /* the last scr: all, the master's
+                                         * own chunks, its changes */
+static u32 s_scr_v, s_scr_z, s_chg;     /* the slave's last scr: FRT counts,
+                                         * first chunk it took, changes */
 #endif
 
 static u32 *make_list(const u16 *p, u32 *out)
@@ -107,32 +130,127 @@ static u32 *make_list(const u16 *p, u32 *out)
     return o;
 }
 
-static void scr(void)                       /* ROUTINES.ASM:202-230 */
+/* chunk c of list k (ROUTINES.ASM:202-230 putrouts1 for its entries):
+ * text fnt (fbuf) */
+static RAMCODE u16 *scr_chunk(u32 k, u32 c, const u8 *fnt, u16 *lg,
+                              wlog_t *L, volatile u8 *fb)
 {
-    volatile u8 *fb = IMG_LINE(0);
-    const u32 *e = list[sss], *end = e + n_ent[sss];
+    const u32 *e = list[k] + c * CHUNK, *end = list[k] + n_ent[k];
+    if (end > e + CHUNK)
+        end = e + CHUNK;
     u8 *vl = val + (u32)(e - list[0]);
-    u16 *lg = wlog + n_log, *lend = wlog + log_max;
-    const u8 *f = fbuf;
+    u16 *lend = L->log + L->max;
+    const u8 *f = fnt + chf[k][c];
     for (; e < end; e++, vl++) {
         u32 v = *e;
         f += v >> 24;
-        u8 c = *f;
-        if (!c)
-            c = (u8)(v >> 16);              /* 0: the background */
-        if (c != *vl) {
+        u8 c8 = *f;
+        if (!c8)
+            c8 = (u8)(v >> 16);             /* 0: the background */
+        if (c8 != *vl) {
             u32 di = v & 0xFFFF;
             if (di == SKIP)                 /* only moves f (val[] stays) */
                 continue;
-            *vl = c;
-            fb[di] = c;
+            *vl = c8;
+            fb[di] = c8;
             if (lg < lend)
                 *lg++ = (u16)(vl - val);
             else
-                log_full |= (u8)(1 << sss);
+                L->full |= (u8)(1 << k);
         }
     }
-    n_log = (u32)(lg - wlog);
+    return lg;
+}
+
+/* the CPU's chunks of list k (sh/split.h); the master returns the first
+ * chunk it did not take */
+static RAMCODE u32 scr_half(int cpu, u32 tag, u32 k, const u8 *fnt)
+{
+    wlog_t *L = &wl[cpu];
+    volatile u8 *fb = IMG_LINE(0);
+    u16 *lg = L->log + L->n;
+    u32 w = SPLIT(cpu, tag, n_ch[k], lg = scr_chunk(k, u, fnt, lg, L, fb),
+                  L->n = (u32)(lg - L->log));
+    L->n = (u32)(lg - L->log);
+    return w;
+}
+
+static void scr(void)
+{
+#ifdef PART_PROF
+    u16 ts = frt_read();
+    u32 n0 = wl[0].n;
+#endif
+    u32 k = sss;
+    split_post(JOB_RAY_SCR, k | (gen & 0xFFFF) << 16, fbuf, n_ch[k]);
+    u32 w = scr_half(0, 0, k, fbuf);
+#ifdef PART_PROF
+    t_own = (u16)(frt_read() - ts);
+#endif
+    wlog_t *L = &wl[0];
+    u16 *lg = L->log + L->n;
+    SPLIT_REST(w, n_ch[k], lg = scr_chunk(k, u, fbuf, lg, L, IMG_LINE(0)));
+    L->n = (u32)(lg - L->log);
+#ifdef PART_PROF
+    t_scr = (u16)(frt_read() - ts);
+    n_scr_chg = (u16)(wl[0].n - n0);
+#endif
+}
+
+/* after the flip: the other buffer gets the entries the last frame
+ * changed (both logs); unit u: 32 entries of log 0 (u < U0), then log 1 */
+static RAMCODE void replay_unit(u32 u, u32 n0, u32 n1)
+{
+    volatile u8 *fb = IMG_LINE(0);
+    const u32 *all = list[0];
+    u32 U0 = (n0 + 31) / 32, i, e;
+    const u16 *l;
+    if (u < U0) {
+        l = wl[0].log; i = u * 32; e = n0;
+    } else {
+        l = wl[1].log; i = (u - U0) * 32; e = n1;
+    }
+    u32 i1 = i + 32 < e ? i + 32 : e;
+    for (; i < i1; i++) {
+        u32 x = l[i];
+        fb[all[x] & 0xFFFF] = val[x];
+    }
+}
+
+static u32 replay_units(u32 n0, u32 n1)
+{
+    return (n0 + 31) / 32 + (n1 + 31) / 32;
+}
+
+/* jobs for the slave (sh/slave.c), seq = the job's number. SCR: a = list
+ * | gen << 16, b = fbuf; REPLAY: a = n0 | n1 << 16 (the logs). gen counts
+ * the replays: the first SCR of a new one clears the slave's log (the
+ * master took n1 and full before it). */
+RAMCODE void rayscrl_slave(u32 kind, u32 a, const void *b, u32 seq)
+{
+    u32 tag = SPLIT_SLAVE_TAG(seq);
+    cache_purge();      /* what the master wrote before the job */
+    if (kind == JOB_RAY_SCR) {
+        if ((a >> 16) != gen_seen) {
+            gen_seen = a >> 16;
+            wl[1].n = 0;
+            wl[1].full = 0;
+        }
+#ifdef PART_PROF
+        u32 n0 = wl[1].n;
+        u16 t0 = frt_read();
+#endif
+        u32 w = scr_half(1, tag, a & 0xFF, (const u8 *)b);
+        (void)w;
+#ifdef PART_PROF
+        s_scr_v = (u16)(frt_read() - t0);
+        s_scr_z = w;
+        s_chg = wl[1].n - n0;
+#endif
+    } else if (kind == JOB_RAY_REPLAY) {
+        u32 n0 = a & 0xFFFF, n1 = a >> 16;
+        SPLIT(1, tag, replay_units(n0, n1), replay_unit(u, n0, n1), );
+    }
 }
 
 /* :183-185 */
@@ -171,17 +289,36 @@ void rayscrl_init(void)
         n_ent[k] = (u32)(w - list[k]);
     }
     u32 n = (u32)(w - part_work);           /* entries of all lists */
-    val = (u8 *)w;
-    wlog = (u16 *)(((u32)(val + n) + 1) & ~1u);
+    u16 *cw = (u16 *)w;                     /* chunk starts */
+    for (int k = 0; k < 3; k++) {
+        n_ch[k] = (n_ent[k] + CHUNK - 1) / CHUNK;
+        chf[k] = cw;
+        u32 f = 0;
+        for (u32 i = 0; i < n_ent[k]; i++) {
+            if (i % CHUNK == 0)
+                *cw++ = (u16)f;
+            f += list[k][i] >> 24;
+        }
+    }
+    val = (u8 *)cw;
+    u32 lo = ((u32)(val + n - (u8 *)part_work) + 3) & ~3u;
+    u16 *lg = (u16 *)((u8 *)part_work + lo);
     u8 *wend = (u8 *)part_work + PART_WORK_BYTES;
-    if ((u8 *)wlog + 1024 > wend)           /* too small: stop */
+    if ((u8 *)lg + 2048 > wend)             /* too small: stop */
         for (;;) video_set_border(255);
-    log_max = (u32)(wend - (u8 *)wlog) / 2;
+    u32 lmax = (u32)(wend - (u8 *)lg) / 4;  /* entries per CPU log */
+    for (int c = 0; c < 2; c++) {
+        wl[c].log = lg + c * lmax;
+        wl[c].max = lmax;
+        wl[c].n = 0;
+        wl[c].full = 0;
+    }
+    gen = 0;
+    gen_seen = 0;                           /* (before JOB_PURGE) */
     for (u32 i = 0; i < n; i++) {           /* both buffers: the background */
         u32 di = part_work[i] & 0xFFFF;
         val[i] = di == SKIP ? 0 : bg[di];
     }
-    n_log = 0; log_full = 0;
     fpos = 0;
     for (u32 i = 0; i < sizeof fwin; i++)
         fwin[i] = 0;
@@ -199,6 +336,8 @@ void rayscrl_init(void)
     }
     phase = 0; y = 0; sss = 0; scp = 0; fp = 0;
     fadeout = quit = armed = flip_pending = 0;
+    job_post(JOB_PURGE, 0, 0);              /* the slave drops old lines */
+    job_wait();
 }
 
 static int step(void)
@@ -257,14 +396,19 @@ int rayscrl_frame(u32 steps70)
 #endif
         /* the other buffer is now the back buffer: it lacks the entries
          * the last frame changed; after this it equals val[] */
+        u32 n0 = wl[0].n, n1 = CT(wl[1].n);
+        u8 full = wl[0].full | *(volatile u8 *)CACHE_THROUGH(&wl[1].full);
+#ifdef PART_PROF
+        n_log_last = n0 + n1;
+#endif
+        u32 nu = replay_units(n0, n1);
+        split_post(JOB_RAY_REPLAY, n0 | n1 << 16, 0, nu);
+        u32 w = SPLIT(0, 0, nu, replay_unit(u, n0, n1), );
+        SPLIT_REST(w, nu, replay_unit(u, n0, n1));
         volatile u8 *fb = IMG_LINE(0);
         const u32 *all = list[0];
-        for (u32 i = 0; i < n_log; i++) {
-            u32 k = wlog[i];
-            fb[all[k] & 0xFFFF] = val[k];
-        }
-        for (int k = 0; k < 3; k++) {       /* log was full: whole lists */
-            if (!(log_full & (1 << k)))
+        for (int k = 0; k < 3; k++) {       /* a log was full: whole lists */
+            if (!(full & (1 << k)))
                 continue;
             const u32 *e = list[k];
             const u8 *vl = val + (u32)(e - all);
@@ -274,11 +418,10 @@ int rayscrl_frame(u32 steps70)
                     fb[di] = vl[i];
             }
         }
+        wl[0].n = 0;                        /* (the slave clears its own at */
+        wl[0].full = 0;                     /* the next gen) */
+        gen++;
     }
-#ifdef PART_PROF
-    n_log_last = n_log;
-#endif
-    n_log = 0; log_full = 0;
     if (fpos >= FWIN_SLIDE) {               /* fbuf back to the start */
         u8 *d = fwin;
         for (u32 k = 0; k < FB_N; k++)
@@ -318,6 +461,20 @@ int rayscrl_frame(u32 steps70)
     q = text_str(q, "X"); q = text_udec(q, smax, 5);
     q = text_str(q, " C"); q = text_udec(q, n_log_last, 5);
     text_draw(4, 2 + 2 * TEXT_CH, buf);
+    /* the last scr: T all, P the master's own chunks, V the slave's */
+    q = buf;
+    q = text_str(q, "T"); q = text_udec(q, t_scr, 5);
+    q = text_str(q, " P"); q = text_udec(q, t_own, 5);
+    q = text_str(q, " V"); q = text_udec(q, CT(s_scr_v), 5);
+    text_draw(4, 2 + 3 * TEXT_CH, buf);
+    /* K, L changes of the master / the slave in it, Z the first chunk the
+     * slave took (all = n_ch), F buffers the mixer's interrupt had to mix */
+    q = buf;
+    q = text_str(q, "K"); q = text_udec(q, n_scr_chg, 4);
+    q = text_str(q, " L"); q = text_udec(q, CT(s_chg), 4);
+    q = text_str(q, " Z"); q = text_udec(q, CT(s_scr_z), 2);
+    q = text_str(q, " F"); q = text_udec(q, SHARED->s_mix_late, 3);
+    text_draw(4, 2 + 4 * TEXT_CH, buf);
 #endif
     demo_dac_upload();
 #ifdef PART_PROF

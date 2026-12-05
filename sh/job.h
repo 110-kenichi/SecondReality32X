@@ -14,7 +14,9 @@ enum {
     JOB_PURGE = 1,          /* purge the slave's cache (new tables in SDRAM) */
     JOB_MNT_SCR,            /* MNTSCRL: the slave's half of one scr */
     JOB_MNT_REPLAY,         /* MNTSCRL: the slave's share of the replay */
-    JOB_MNT_MARK            /* MNTSCRL: the slave's share of the marking */
+    JOB_MNT_MARK,           /* MNTSCRL: the slave's share of the marking */
+    JOB_RAY_SCR,            /* RAYSCRL: the slave's chunks of one scr */
+    JOB_RAY_REPLAY          /* RAYSCRL: the slave's share of the replay */
 };
 
 void job_post(u32 kind, u32 a, const void *b);
