@@ -50,9 +50,8 @@
  * hardware: about 1.3 FRT counts a byte read in order), so one scr took
  * several VBlanks; the runner then asked for more 70 Hz steps the next
  * frame (they pile up) and it got slower and slower. Now init() turns the
- * three lists into one SDRAM table (part_work, sh/work.h): per write one
- * word, offset | background << 16 | font step << 24, so scr reads SDRAM in
- * order and nothing from ROM. And at most MAX_SCR scr calls run per frame
+ * three lists into SDRAM tables (part_work, sh/work.h), so scr reads
+ * nothing from ROM. And at most MAX_SCR scr calls run per frame
  * (AGENTS.md: steps run by frames get a cap, so a slow frame does not make
  * the next one slower; the A1200 port caps MNTSCRL at 3); at 60 Hz a frame
  * normally has 1 or 2 steps (70 / 60).
@@ -65,6 +64,16 @@
  * the whole lists; the font window moves by a pointer instead of copying
  * its 7,347 bytes each third scr (same bytes as the copy: every byte moves
  * one place left, READ2.PAS move(font[1],font[0],..)).
+ * Fourth version (2026-12-05 hardware, build p8bench: one scr T = 5670
+ * with K = 831 pixels changed; reading the list alone A = 1881, list +
+ * font + val reads B = 4313, so 3/4 of scr is the pass over all 5,200
+ * entries; a frame with two scr, S = 11517, + R 1629 is over one VBlank).
+ * The pass is only needed where the font changed: between two scr of the
+ * same list the font moved exactly once (scr(0), (1), (2), move), and the
+ * move gives new[f] = old[f + 1] (+ the 31 column pixels). So at the move
+ * the font pixels with old[f] != old[f + 1] go to chg[], and the next scr
+ * of each list visits only the entries of those pixels (off[k][f] .. next).
+ * The first scr of each list visits every entry (val[] = background then).
  */
 #include "demo.h"
 #include "video.h"
@@ -87,45 +96,52 @@ static u8 fbuf[FBUF_W * FONT_H];
 /* the font window: font = fwin + fpos; the move one byte left is fpos + 1
  * (the byte after the window is 0, as font[237*31] of the original after
  * the column copy). When fpos reaches FWIN_SLIDE the window is copied back
- * to the start. */
+ * to the start (at the start of a frame: chg[] holds window places, so it
+ * stays valid). */
 #define FONT_N      (FONT_W * FONT_H + 1)
 #define FWIN_SLIDE  4096
-static u8 fwin[FONT_N + FWIN_SLIDE];
+static u8 fwin[FONT_N + FWIN_SLIDE + 8];   /* + the 4-byte reads past it */
 static u32 fpos;
 #define font        (fwin + fpos)
 static u8 fpal[768], tmppal[768];
 static u16 scp, sss, y, fp;
 static int phase, fadeout, quit, armed, flip_pending;
-/* in part_work: list[k] entries for POSk+1 (n_ent[k]); then val[] per
- * entry (all lists, entry index = place in the tables); then the log of
- * entry numbers written this frame (at most MAX_SCR lists) */
-static u32 *list[3], n_ent[3];
-static u8 *val;
-static u16 *wlog;
-static u32 n_log;
+/* in part_work (see "Fourth version" above):
+ *   dis[e], bgv[e], val[e]  per entry e (screen offset, background there,
+ *                           the value the original's page shows there);
+ *                           entries in list order, font pixel order
+ *   off[k][f]               first entry of list k for font pixel f
+ *                           (off[k][FONT_W*FONT_H] = the end)
+ *   chg[]                   font pixels the last move changed (n_chg)
+ *   wlog[]                  entries written this frame (n_log, log_max) */
+static u16 *dis, *off[3], *chg, *wlog;
+static u8 *bgv, *val;
+static u32 n_chg, n_log, log_max;
+static u8 log_full;             /* bits: lists to copy whole (log full) */
+static u8 ran;                  /* bits: lists that had their first pass */
 #ifdef PART_PROF
 static u32 n_log_last;
 static u16 t_scr, n_scr_chg;    /* the last scr: FRT counts, pixels changed */
 #endif
-#define SKIP 0xFFFFu            /* entry that only moves the font pointer */
+#define NFP (FONT_W * FONT_H)   /* font pixels */
+#ifndef LOAD_BE32               /* the SH2 is big-endian (a host test sets it) */
+#define LOAD_BE32(p) (*(const u32 *)(p))
+#endif
 
-/* POSn.DAT (count, offsets per font pixel) -> entries (see above) */
-static u32 *make_list(const u16 *p, u32 *out)
+/* entry e of list sss: value from font pixel f (READ2.PAS putrouts:
+ * background + font value) */
+static inline u16 *put(u32 e, u8 fv, volatile u8 *fb, u16 *lg)
 {
-    u32 *o = out, step = 0;
-    for (u32 f = 0; f < FONT_W * FONT_H; f++, step++) {
-        u16 count = *p++;
-        while (count--) {
-            u16 di = *p++;
-            while (step > 255) {                 /* long run of empty pixels */
-                *o++ = 255u << 24 | SKIP;
-                step -= 255;
-            }
-            *o++ = step << 24 | (u32)bg[di] << 16 | di;
-            step = 0;
-        }
+    u8 c = (u8)(bgv[e] + fv);
+    if (c != val[e]) {
+        val[e] = c;
+        fb[dis[e]] = c;
+        if (lg < wlog + log_max)
+            *lg++ = (u16)e;
+        else
+            log_full |= (u8)(1 << sss);
     }
-    return o;
+    return lg;
 }
 
 static void scr(void)                       /* READ2.PAS:56-91 */
@@ -135,21 +151,20 @@ static void scr(void)                       /* READ2.PAS:56-91 */
     u32 n0 = n_log;
 #endif
     volatile u8 *fb = IMG_LINE(0);
-    const u32 *e = list[sss], *end = e + n_ent[sss];
-    u8 *vl = val + (u32)(e - list[0]);
+    const u16 *o = off[sss];
+    const u8 *fnt = font;
     u16 *lg = wlog + n_log;
-    const u8 *f = font;
-    for (; e < end; e++, vl++) {            /* putrouts */
-        u32 v = *e;
-        f += v >> 24;
-        u8 c = (u8)((v >> 16) + *f);        /* background + font value */
-        if (c != *vl) {
-            u32 di = v & 0xFFFF;
-            if (di == SKIP)                 /* only moves f (val[] stays) */
-                continue;
-            *vl = c;
-            fb[di] = c;
-            *lg++ = (u16)(vl - val);
+    if (!(ran & (1 << sss))) {              /* first pass: every entry */
+        ran |= (u8)(1 << sss);
+        for (u32 f = 0; f < NFP; f++)
+            for (u32 e = o[f]; e < o[f + 1]; e++)
+                lg = put(e, fnt[f], fb, lg);
+    } else {                                /* only the moved font pixels */
+        for (u32 i = 0; i < n_chg; i++) {
+            u32 f = chg[i];
+            u32 e = o[f], e1 = o[f + 1];
+            for (; e < e1; e++)
+                lg = put(e, fnt[f], fb, lg);
         }
     }
     n_log = (u32)(lg - wlog);
@@ -158,14 +173,31 @@ static void scr(void)                       /* READ2.PAS:56-91 */
     n_scr_chg = (u16)(n_log - n0);
 #endif
     if (sss == 2) {
-        if (++fpos == FWIN_SLIDE) {         /* move font[1] -> font[0] */
-            u8 *d = fwin;
-            for (u32 k = 0; k < FONT_N; k++)
-                d[k] = d[FWIN_SLIDE + k];
-            for (u32 k = FONT_N; k < FONT_N + FWIN_SLIDE; k++)
-                d[k] = 0;
-            fpos = 0;
+        /* font pixels the move changes: new[f] = old[f + 1], so f with
+         * old[f] != old[f + 1] (f = 0..NFP-2; NFP-1 gets old[NFP] = 0 and
+         * then the column copy), and the 31 column pixels. 4 bytes at a
+         * time: w = old[f..f+3], (w << 8 | old[f+4]) = old[f+1..f+4]. */
+        const u8 *p = font;
+        u16 *c = chg;
+        u32 f = 0;
+        for (; f < NFP - 1 && ((u32)(p + f) & 3); f++)
+            if (p[f] != p[f + 1]) *c++ = (u16)f;
+        for (; f + 4 <= NFP - 1; f += 4) {
+            u32 w = LOAD_BE32(p + f);
+            u32 x = w ^ (w << 8 | p[f + 4]);
+            if (x) {
+                if (x & 0xFF000000u) *c++ = (u16)f;
+                if (x & 0x00FF0000u) *c++ = (u16)(f + 1);
+                if (x & 0x0000FF00u) *c++ = (u16)(f + 2);
+                if (x & 0x000000FFu) *c++ = (u16)(f + 3);
+            }
         }
+        for (; f < NFP - 1; f++)
+            if (p[f] != p[f + 1]) *c++ = (u16)f;
+        for (int r = 0; r < FONT_H; r++)    /* f = r*237+236 may be twice: */
+            *c++ = (u16)(r * FONT_W + 236); /* the second time c == val */
+        n_chg = (u32)(c - chg);
+        fpos++;                             /* move font[1] -> font[0] */
         for (int r = 0; r < FONT_H; r++)
             font[r * FONT_W + 236] = fbuf[r * FBUF_W + scp];
         if (scp < 639)
@@ -174,31 +206,53 @@ static void scr(void)                       /* READ2.PAS:56-91 */
     sss = sss == 2 ? 0 : sss + 1;
 }
 
+static void *take(u8 **w, u32 bytes)        /* part_work, 4-byte aligned */
+{
+    void *p = *w;
+    *w += (bytes + 3) & ~3u;
+    return p;
+}
+
 void mntscrl_init(void)
 {
     pal = demo_data(DATA_HILLBACK, 0);
     bg = pal + 768;
     o2 = demo_data(DATA_O2, 0);
-    u32 *w = part_work;
+    u32 n = 0;                              /* entries of all lists */
     for (int k = 0; k < 3; k++) {
-        list[k] = w;
-        w = make_list((const u16 *)demo_data(DATA_POSI1 + k, 0), w);
-        n_ent[k] = (u32)(w - list[k]);
+        const u16 *p = (const u16 *)demo_data(DATA_POSI1 + k, 0);
+        for (u32 f = 0; f < NFP; f++) {
+            u16 cnt = *p++;
+            n += cnt;
+            p += cnt;
+        }
     }
-    u32 n = (u32)(w - part_work);           /* entries of all lists */
-    val = (u8 *)w;
-    wlog = (u16 *)(((u32)(val + n) + 1) & ~1u);
-    u32 nmax = n, lo = n_ent[0];            /* log: the two longest lists */
-    for (int k = 1; k < 3; k++)
-        if (n_ent[k] < lo) lo = n_ent[k];
-    nmax -= lo;
-    if ((u8 *)(wlog + nmax) > (u8 *)part_work + PART_WORK_BYTES)  /* too small */
+    u8 *w = (u8 *)part_work;
+    dis = take(&w, n * 2);
+    bgv = take(&w, n);
+    val = take(&w, n);
+    for (int k = 0; k < 3; k++)
+        off[k] = take(&w, (NFP + 1) * 2);
+    chg = take(&w, (NFP + FONT_H) * 2);
+    wlog = (u16 *)w;
+    u8 *wend = (u8 *)part_work + PART_WORK_BYTES;
+    if (w + 2048 > wend)                    /* too small: stop */
         for (;;) video_set_border(255);
-    for (u32 i = 0; i < n; i++) {           /* both buffers show the background */
-        u32 di = part_work[i] & 0xFFFF;
-        val[i] = di == SKIP ? 0 : bg[di];
+    log_max = (u32)(wend - w) / 2;
+    u32 e = 0;
+    for (int k = 0; k < 3; k++) {           /* POSn.DAT: count, offsets */
+        const u16 *p = (const u16 *)demo_data(DATA_POSI1 + k, 0);
+        for (u32 f = 0; f < NFP; f++) {
+            off[k][f] = (u16)e;
+            for (u16 cnt = *p++; cnt; cnt--, e++) {
+                u16 di = *p++;
+                dis[e] = di;
+                bgv[e] = val[e] = bg[di];   /* both buffers: the background */
+            }
+        }
+        off[k][NFP] = (u16)e;
     }
-    n_log = 0;
+    n_chg = 0; n_log = 0; log_full = 0; ran = 0;
     for (int i = 0; i < FBUF_W * FONT_H; i++) {              /* :112-119 */
         u8 v = o2[i];
         fbuf[i] = v ? (u8)(v + 128) : 0;
@@ -214,7 +268,7 @@ void mntscrl_init(void)
     }
     demo_dac_upload();
     fpos = 0;
-    for (u32 i = 0; i < FONT_N + FWIN_SLIDE; i++)
+    for (u32 i = 0; i < sizeof fwin; i++)
         fwin[i] = 0;
     for (int k = 0; k < 2; k++) {                            /* :123 */
         demo_draw_picture(bg);
@@ -297,16 +351,29 @@ int mntscrl_frame(u32 steps70)
         /* the other buffer is now the back buffer: it lacks the entries
          * the last frame changed (the log); after this it equals val[] */
         volatile u8 *fb = IMG_LINE(0);
-        const u32 *all = list[0];
         for (u32 i = 0; i < n_log; i++) {
-            u32 k = wlog[i];
-            fb[all[k] & 0xFFFF] = val[k];
+            u32 e = wlog[i];
+            fb[dis[e]] = val[e];
+        }
+        for (int k = 0; k < 3; k++) {       /* log was full: whole lists */
+            if (!(log_full & (1 << k)))
+                continue;
+            for (u32 e = off[k][0]; e < off[k][NFP]; e++)
+                fb[dis[e]] = val[e];
         }
     }
 #ifdef PART_PROF
     n_log_last = n_log;
 #endif
-    n_log = 0;
+    n_log = 0; log_full = 0;
+    if (fpos >= FWIN_SLIDE) {               /* the font window back to 0 */
+        u8 *d = fwin;
+        for (u32 k = 0; k < FONT_N; k++)
+            d[k] = d[fpos + k];
+        for (u32 k = FONT_N; k < sizeof fwin; k++)
+            d[k] = 0;
+        fpos = 0;
+    }
 #ifdef PART_PROF
     u16 t1 = frt_read();
 #endif
@@ -337,38 +404,6 @@ int mntscrl_frame(u32 steps70)
     q = text_str(q, "T"); q = text_udec(q, t_scr, 5);
     q = text_str(q, " K"); q = text_udec(q, n_scr_chg, 5);
     text_draw(4, 2 + 2 * TEXT_CH, buf);
-#ifdef PART_BENCH
-    /* where the scr time goes (PART_BENCH builds only, after the steps):
-     * A read list 0's entries (u32, SDRAM, in order), B A + the font byte
-     * and val[] byte of each entry (scr without the writes), V the same
-     * entries read through the cache-through alias (0x2xxxxxxx) */
-    {
-        static volatile u32 sink;
-        const u32 *e = list[0], *end = e + n_ent[0];
-        u32 sum = 0;
-        u16 a0 = frt_read();
-        for (const u32 *p = e; p < end; p++)
-            sum += *p;
-        u16 a1 = frt_read();
-        const u8 *f = font, *vl = val;
-        u32 diff = 0;
-        for (const u32 *p = e; p < end; p++, vl++) {
-            u32 v = *p;
-            f += v >> 24;
-            diff += (u8)((v >> 16) + *f) != *vl;
-        }
-        u16 a2 = frt_read();
-        for (const volatile u32 *p = CACHE_THROUGH(e); p < (const u32 *)CACHE_THROUGH(end); p++)
-            sum += *p;
-        u16 a3 = frt_read();
-        sink = sum + diff;
-        q = buf;
-        q = text_str(q, "A"); q = text_udec(q, (u16)(a1 - a0), 5);
-        q = text_str(q, " B"); q = text_udec(q, (u16)(a2 - a1), 5);
-        q = text_str(q, " V"); q = text_udec(q, (u16)(a3 - a2), 5);
-        text_draw(4, 2 + 3 * TEXT_CH, buf);
-    }
-#endif
 #endif
     demo_dac_upload();
 #ifdef PART_PROF
