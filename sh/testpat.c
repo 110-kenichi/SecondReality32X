@@ -1,6 +1,7 @@
 #include "testpat.h"
 #include "video.h"
 #include "frt.h"
+#include "work.h"
 
 int line_owner(const split_params *p, int y)
 {
@@ -53,7 +54,7 @@ static void vdp_fill_image(u8 c)
 #define CHCR_FILL      0x4A01   /* dest +, src fixed, long, auto request, enable */
 #define WORK_LOOPS     20000
 
-static u32 dma_src[IMG_W * IMG_H / 4];      /* K8 source image (SDRAM) */
+#define dma_src part_work                    /* K8 source image (SDRAM), sh/work.h */
 static u32 dma_fill_word;
 static u32 work_dma, work_base;
 
