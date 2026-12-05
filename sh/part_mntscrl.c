@@ -35,9 +35,13 @@
  * dis_musplus, DIS/DISC.ASM:102-112); the original is followed.
  *
  * Screen: the original has one page and putrouts writes only the listed
- * pixels. Here, two buffers: each scr writes the back buffer and records
- * (offset, value); after the flip the records are written into the other
- * buffer, so both hold every write.
+ * pixels. Here, two buffers. The three lists are disjoint and no offset
+ * appears twice (checked 2026-12-05: 5197 + 5185 + 5210 = 15592 different
+ * offsets), so every list entry is one screen pixel: val[] keeps the value
+ * the original's page would show there (the last scr of its list), cur[b][]
+ * what buffer b holds. scr computes the entries' values and writes only
+ * those its buffer does not hold yet; after the flip the other buffer is
+ * brought up to val[] for the lists the last frame changed.
  *
  * Speed (2026-12-05 hardware report: one picture a second): the first
  * version read the lists (75 KB) and the background byte of every write
@@ -49,9 +53,11 @@
  * word, offset | background << 16 | font step << 24, so scr reads SDRAM in
  * order and nothing from ROM. And at most MAX_SCR scr calls run per frame
  * (AGENTS.md: steps run by frames get a cap, so a slow frame does not make
- * the next one slower; the A1200 port caps MNTSCRL at 3). 2 because the
- * write log has room for two scr calls after the tables (about 5,200
- * writes each); at 60 Hz a frame normally has 1 or 2 steps (70 / 60).
+ * the next one slower; the A1200 port caps MNTSCRL at 3); at 60 Hz a frame
+ * normally has 1 or 2 steps (70 / 60).
+ * Second version (2026-12-05 hardware: X = 14000, a frame with two scr
+ * calls over one VBlank): no write log (5,200 SDRAM writes a scr) and only
+ * changed pixels written (val / cur above).
  */
 #include "demo.h"
 #include "video.h"
@@ -75,9 +81,12 @@ static u8 font[FONT_W * FONT_H + 1];
 static u8 fpal[768], tmppal[768];
 static u16 scp, sss, y, fp;
 static int phase, fadeout, quit, armed, flip_pending;
-/* in part_work: list[k] entries for POSk+1 (n_ent[k]), then the log */
+/* in part_work: list[k] entries for POSk+1 (n_ent[k]); then per entry
+ * (all lists, entry index = place in the tables) val, cur[0], cur[1] */
 static u32 *list[3], n_ent[3];
-static u32 *wlog, log_max, nlog;
+static u8 *val, *cur[2];
+static int back;                /* buffer the SH2 draws into: 0 / 1 */
+static u8 touched;              /* lists scr'd since the last flip (bits) */
 #define SKIP 0xFFFFu            /* entry that only moves the font pointer */
 
 /* POSn.DAT (count, offsets per font pixel) -> entries (see above) */
@@ -103,19 +112,24 @@ static void scr(void)                       /* READ2.PAS:56-91 */
 {
     volatile u8 *fb = IMG_LINE(0);
     const u32 *e = list[sss], *end = e + n_ent[sss];
+    u32 base = (u32)(e - list[0]);
+    u8 *vl = val + base, *cb = cur[back] + base;
     const u8 *f = font;
-    u32 *lg = wlog + nlog;
-    for (; e < end; e++) {                  /* putrouts */
+    for (; e < end; e++, vl++, cb++) {      /* putrouts */
         u32 v = *e;
         f += v >> 24;
         u32 di = v & 0xFFFF;
         if (di == SKIP)
             continue;
         u8 c = (u8)((v >> 16) + *f);        /* background + font value */
-        fb[di] = c;
-        *lg++ = di << 8 | c;
+        if (c != *vl)
+            *vl = c;
+        if (c != *cb) {
+            *cb = c;
+            fb[di] = c;
+        }
     }
-    nlog = (u32)(lg - wlog);
+    touched |= (u8)(1 << sss);
     if (sss == 2) {
         for (u32 k = 0; k < FONT_W * FONT_H; k++)            /* move font[1] -> font[0] */
             font[k] = font[k + 1];
@@ -132,17 +146,23 @@ void mntscrl_init(void)
     pal = demo_data(DATA_HILLBACK, 0);
     bg = pal + 768;
     o2 = demo_data(DATA_O2, 0);
-    u32 *w = part_work, most = 0;
+    u32 *w = part_work;
     for (int k = 0; k < 3; k++) {
         list[k] = w;
         w = make_list((const u16 *)demo_data(DATA_POSI1 + k, 0), w);
         n_ent[k] = (u32)(w - list[k]);
-        if (n_ent[k] > most) most = n_ent[k];
     }
-    wlog = w;
-    log_max = PART_WORK_BYTES / 4 - (u32)(w - part_work);
-    if (log_max < MAX_SCR * most)           /* work area too small: stop */
+    u32 n = (u32)(w - part_work);           /* entries of all lists */
+    val = (u8 *)w;
+    cur[0] = val + n;
+    cur[1] = cur[0] + n;
+    if (cur[1] + n > (u8 *)part_work + PART_WORK_BYTES)   /* too small: stop */
         for (;;) video_set_border(255);
+    for (u32 i = 0; i < n; i++) {           /* every buffer shows the background */
+        u32 di = part_work[i] & 0xFFFF;
+        u8 b = di == SKIP ? 0 : bg[di];
+        val[i] = cur[0][i] = cur[1][i] = b;
+    }
     for (int i = 0; i < FBUF_W * FONT_H; i++) {              /* :112-119 */
         u8 v = o2[i];
         fbuf[i] = v ? (u8)(v + 128) : 0;
@@ -166,7 +186,7 @@ void mntscrl_init(void)
     }
     phase = 0; y = 0; sss = 0; scp = 0; fp = 0;
     fadeout = quit = armed = flip_pending = 0;
-    nlog = 0;
+    back = 0; touched = 0;
 }
 
 /* one waitr of the original; 1 = quit */
@@ -235,13 +255,25 @@ int mntscrl_frame(u32 steps70)
     if (flip_pending) {
         video_flip_wait();
         flip_pending = 0;
-        /* the other buffer is now the back buffer: it missed the writes of
-         * the last frame (made into the buffer now shown) */
+        /* the other buffer is now the back buffer: bring the lists the
+         * last frame changed up to val[] */
+        back ^= 1;
         volatile u8 *fb = IMG_LINE(0);
-        for (u32 k = 0; k < nlog; k++)
-            fb[wlog[k] >> 8] = (u8)wlog[k];
-        nlog = 0;
+        for (int k = 0; k < 3; k++) {
+            if (!(touched & (1 << k)))
+                continue;
+            const u32 *e = list[k];
+            u32 base = (u32)(e - list[0]);
+            const u8 *vl = val + base;
+            u8 *cb = cur[back] + base;
+            for (u32 i = 0; i < n_ent[k]; i++)
+                if (cb[i] != vl[i]) {
+                    cb[i] = vl[i];
+                    fb[e[i] & 0xFFFF] = vl[i];
+                }
+        }
     }
+    touched = 0;
 #ifdef PART_PROF
     u16 t1 = frt_read();
 #endif
@@ -253,7 +285,7 @@ int mntscrl_frame(u32 steps70)
 #ifdef PART_PROF
     /* FRT counts (1.39 us, 12000 = 1 VBlank): R copy of the last frame's
      * writes into this buffer (with the flip wait), S the steps (scr) and
-     * their worst so far, W writes this frame */
+     * their worst so far */
     static u16 smax;
     u16 t2 = frt_read();
     if ((u16)(t2 - t1) > smax) smax = (u16)(t2 - t1);
@@ -261,7 +293,6 @@ int mntscrl_frame(u32 steps70)
     q = text_str(q, "R"); q = text_udec(q, (u16)(t1 - t0), 5);
     q = text_str(q, " S"); q = text_udec(q, (u16)(t2 - t1), 5);
     q = text_str(q, " X"); q = text_udec(q, smax, 5);
-    q = text_str(q, " W"); q = text_udec(q, (u16)nlog, 5);
     text_draw(4, 2, buf);
 #endif
     demo_dac_upload();
