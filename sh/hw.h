@@ -19,9 +19,17 @@ typedef signed long s32;
  * there is refilled from SDRAM, not from ROM (about 1.3 FRT counts a byte,
  * sh/mixer.c rom_bench). For loops on the slave, whose PWM mixer streams
  * samples through the cache between them (2026-12-05 hardware: the slave's
- * half of a MNTSCRL scr took as long as the whole on one CPU). */
+ * half of a MNTSCRL scr took as long as the whole on one CPU; moving it
+ * here did not shorten it: the time was the mixer interrupt itself). */
 #define RAMCODE            __attribute__((section(".data.ramcode")))
 #define ROM_SH2_BASE       0x02000000UL     /* cartridge ROM, cached */
+/* Drop every line of this CPU's cache (CCR: CP purge, CE on, as sh/start.s
+ * CacheControl 0x11). The cache is write-through, so nothing is lost; the
+ * next reads come from memory (what the other SH2 wrote). */
+static inline void cache_purge(void)
+{
+    *(volatile u8 *)0xFFFFFE92 = 0x11;
+}
 
 #define MARS_REG16(off)    (*(volatile u16 *)(0x20004000 + (off)))
 #define MARS_REG32(off)    (*(volatile u32 *)(0x20004000 + (off)))
