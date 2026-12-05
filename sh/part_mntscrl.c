@@ -162,6 +162,7 @@ static u32 n_log_last;
 static u16 t_scr, n_scr_chg;    /* the last scr: FRT counts, pixels changed
                                  * (the master's half) */
 static u16 t_mark;              /* the last marking of changed pixels */
+static u16 t_own;               /* the master's own half of the last scr */
 #endif
 #define NFP (FONT_W * FONT_H)   /* font pixels */
 #ifndef LOAD_BE32               /* the SH2 is big-endian (a host test sets it) */
@@ -188,8 +189,8 @@ static inline u16 *put(u32 e, u8 fv, volatile u8 *fb, u16 *lg, wlog_t *L,
 
 /* list k, the font pixel words of CPU cpu: fnt = the font window, cb =
  * chgb (both cache-through for the slave) */
-static void scr_half(int cpu, u32 k, const u8 *fnt, const volatile u32 *cb,
-                     int first)
+static RAMCODE void scr_half(int cpu, u32 k, const u8 *fnt,
+                             const volatile u32 *cb, int first)
 {
     wlog_t *L = &wl[cpu];
     volatile u8 *fb = IMG_LINE(0);
@@ -224,7 +225,7 @@ static void scr_half(int cpu, u32 k, const u8 *fnt, const volatile u32 *cb,
 
 /* after the flip: the other buffer gets the CPU's entries the last frame
  * changed (its log); after this it equals val[] there */
-static void replay_half(int cpu)
+static RAMCODE void replay_half(int cpu)
 {
     wlog_t *L = &wl[cpu];
     volatile u8 *fb = IMG_LINE(0);
@@ -248,7 +249,7 @@ static void replay_half(int cpu)
 
 /* jobs for the slave (sh/slave.c): a = list | first << 8, b = the font
  * window (cache-through) */
-void mntscrl_slave(u32 kind, u32 a, const void *b)
+RAMCODE void mntscrl_slave(u32 kind, u32 a, const void *b)
 {
     if (kind == JOB_MNT_SCR)
         scr_half(1, a & 0xFF, (const u8 *)b,
@@ -268,6 +269,9 @@ static void scr(void)                       /* READ2.PAS:56-91 */
     ran |= (u8)(1 << k);
     job_post(JOB_MNT_SCR, k | (u32)first << 8, CACHE_THROUGH(font));
     scr_half(0, k, font, chgb, first);
+#ifdef PART_PROF
+    t_own = (u16)(frt_read() - ts);
+#endif
     job_wait();
 #ifdef PART_PROF
     t_scr = (u16)(frt_read() - ts);
@@ -528,11 +532,13 @@ int mntscrl_frame(u32 steps70)
     q = text_str(q, " K"); q = text_udec(q, n_scr_chg, 5);
     q = text_str(q, " M"); q = text_udec(q, t_mark, 5);
     text_draw(4, 2 + 2 * TEXT_CH, buf);
-    /* Q the slave's last job (its half of the last scr), N the word the
-     * split is at (of NW = 230) */
+    /* V the slave's last job (its half of the last scr), P the master's
+     * own half of it, Z the word the split is at (of NW = 230); the
+     * overlay font has no Q / N */
     q = buf;
-    q = text_str(q, "Q"); q = text_udec(q, job_slave_ticks(), 5);
-    q = text_str(q, " N"); q = text_udec(q, nw_split, 3);
+    q = text_str(q, "V"); q = text_udec(q, job_slave_ticks(), 5);
+    q = text_str(q, " P"); q = text_udec(q, t_own, 5);
+    q = text_str(q, " Z"); q = text_udec(q, nw_split, 3);
     text_draw(4, 2 + 3 * TEXT_CH, buf);
 #endif
     demo_dac_upload();

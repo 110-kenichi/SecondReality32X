@@ -15,6 +15,12 @@ typedef signed long s32;
 
 /* SH2 address space: 0x0xxxxxxx is cached, 0x2xxxxxxx is cache-through. */
 #define CACHE_THROUGH(p)   ((void *)((u32)(p) | 0x20000000))
+/* Code run from SDRAM (copied with .data at start-up): a cache line missed
+ * there is refilled from SDRAM, not from ROM (about 1.3 FRT counts a byte,
+ * sh/mixer.c rom_bench). For loops on the slave, whose PWM mixer streams
+ * samples through the cache between them (2026-12-05 hardware: the slave's
+ * half of a MNTSCRL scr took as long as the whole on one CPU). */
+#define RAMCODE            __attribute__((section(".data.ramcode")))
 #define ROM_SH2_BASE       0x02000000UL     /* cartridge ROM, cached */
 
 #define MARS_REG16(off)    (*(volatile u16 *)(0x20004000 + (off)))
