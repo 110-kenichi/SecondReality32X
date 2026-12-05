@@ -37,20 +37,25 @@
  * "MNTSCRL はこれで完了。同じ仕組みを RAYSCRL に入れて"). init() turns
  * WAT1..3 into SDRAM tables (part_work): per list k and text pixel f,
  * off[k][f] = its first entry, ent[e] = screen offset | background << 16
- * | the value the original's page shows there << 24. The three lists are
+ * (colour 0 as ZERO_IDX). The three lists are
  * disjoint and no offset appears twice (checked 2026-12-05: 6176 + 6145
  * + 8537 = 20858 different offsets), so the order of the writes does not
  * matter. Each list runs once in three steps, and the text moves once in
  * three steps (after scr(2)), so between two runs of a list the text
- * moved once (none in the fade in, :117-132, fbuf is 0): scr(k) visits
+ * moved once (none in the fade in, :117-132, fbuf is 0): scr(k) draws
  * only the entries of the text pixels that move changed. The move marks
  * them in chgb[] (a bit a pixel: new[f] = old[f + 1], so f with old[f]
- * != old[f + 1], and the 33 pixels the new column goes to). Every entry
- * written is logged; after the flip the other buffer gets the logged
- * entries (all lists, if a log was full). fbuf moves by a pointer
+ * != old[f + 1], and the 33 pixels the new column goes to). Each text
+ * pixel drawn is logged once (list, pixel); after the flip the other
+ * buffer gets those pixels with the value the page shows: the window now
+ * for lists that ran since the last move, else the window before it
+ * (prevwin, copied by the marking). A full log redraws the whole list the
+ * same way. (2026-12-05 hardware, entry numbers logged and each entry's
+ * value kept in ent: X 13031 where the hilt is largest, T 6272 for 2220
+ * entries.) fbuf moves by a pointer
  * (fwin + fpos) instead of a copy. At most MAX_SCR scr calls a frame.
  * Two SH2s (sh/split.h): units of 32 text pixels (a chgb word) for scr
- * and the marking, of 32 log entries for the replay; each CPU keeps its
+ * and the marking, of 32 log records for the replay; each CPU keeps its
  * own log. (2026-12-05 hardware, 76437a6, every entry scanned in chunks
  * of 128: X 11820 + R 2702, over one VBlank.)
  * Amiga port (src/m2/parts/water.c:50-118): it draws into fast RAM and
@@ -110,12 +115,19 @@ static u32 chgb[NW], has[3][NW];    /* bit 31 of word w = pixel 32 w */
  * amount; sh/part_mntscrl.c) */
 static u32 bitm[32];
 #define ENT_DI(v)  ((v) & 0xFFFF)
-#define ENT_VAL(v) ((v) >> 24)
+#define ENT_BG(v)  ((u8)((v) >> 16))
+/* a log record: text pixel f of list k */
+#define REC(f, k)  ((u16)((f) | (k) << 13))
+/* the window before the last move (copied by the marking) */
+static u8 prevwin[NFP + 4] __attribute__((aligned(4)));
+/* replay: sss at the end of the frame the logs are of (set by the master
+ * before the job) */
+static u32 rep_sss;
 #ifndef LOAD_BE32               /* the SH2 is big-endian (a host test sets it) */
 #define LOAD_BE32(p) (*(const u32 *)(p))
 #endif
 typedef struct {
-    u16 *log;                   /* entry numbers written this frame */
+    u16 *log;                   /* text pixels drawn this frame (REC) */
     u32 n, max;
     u8 full;                    /* bits: lists to copy whole (log full) */
 } wlog_t;
@@ -132,38 +144,36 @@ static u32 s_scr_v, s_scr_z, s_chg;     /* the slave's last scr: FRT counts,
                                          * first word it took, changes */
 #endif
 
-/* entry e from text value fv (putrouts1: the text, or the background
- * where it is 0) */
-static inline u16 *put(u32 e, u8 fv, volatile u8 *fb, u16 *lg, wlog_t *L,
-                       u32 k)
+/* the entries of text pixel f of list k: putrouts1's value, the text fv
+ * or the background where it is 0 */
+static inline void draw_pixel(u32 f, u32 k, u8 fv, volatile u8 *fb)
 {
-    u32 v = ent[e];
-    u8 c = fv ? fv : (u8)(v >> 16);
-    if (c != ENT_VAL(v)) {
-        ent[e] = (v & 0x00FFFFFFu) | (u32)c << 24;
-        fb[ENT_DI(v)] = c;
-        if (lg < L->log + L->max)
-            *lg++ = (u16)e;
-        else
-            L->full |= (u8)(1 << k);
-    }
-    return lg;
+    u32 e = off[k][f], e1 = off[k][f + 1];
+    if (fv)
+        for (; e < e1; e++)
+            fb[ENT_DI(ent[e])] = fv;
+    else
+        for (; e < e1; e++) {
+            u32 v = ent[e];
+            fb[ENT_DI(v)] = ENT_BG(v);
+        }
 }
 
-/* text pixel word wi of list k: the moved pixels that list k maps */
+/* text pixel word wi of list k: the moved pixels that list k maps, each
+ * drawn and logged once */
 static RAMCODE u16 *scr_word(u32 wi, u32 k, const u8 *fnt, u16 *lg,
                              wlog_t *L, volatile u8 *fb)
 {
-    const u16 *o = off[k];
     u32 f = wi * 32;
     u32 m = chgb[wi] & has[k][wi];
     while (m) {
         while (!(m & 0xFF000000u)) { m <<= 8; f += 8; }
         if (m & 0x80000000u) {
-            u32 e = o[f], e1 = o[f + 1];
-            u8 fv = fnt[f];
-            for (; e < e1; e++)
-                lg = put(e, fv, fb, lg, L, k);
+            draw_pixel(f, k, fnt[f], fb);
+            if (lg < L->log + L->max)
+                *lg++ = REC(f, k);
+            else
+                L->full |= (u8)(1 << k);
         }
         m <<= 1;
         f++;
@@ -190,6 +200,8 @@ static RAMCODE u32 scr_half(int cpu, u32 tag, u32 k, const u8 *fnt)
 static RAMCODE u32 mark_word(const u8 *p, u32 wi)
 {
     u32 f = wi * 32, f1 = f + 32 < NFP ? f + 32 : NFP, m = 0;
+    for (u32 i = f; i < f1; i++)            /* the window before the move */
+        prevwin[i] = p[i];
     for (; f < f1 && ((u32)(p + f) & 3); f++)
         if (p[f] != p[f + 1]) m |= bitm[f & 31];
     for (; f + 4 <= f1; f += 4) {
@@ -229,9 +241,19 @@ static void scr(void)
 #endif
 }
 
-/* after the flip: the other buffer gets the entries the last frame
- * changed (both logs); unit u: 32 entries of log 0 (u < U0), then log 1 */
-static RAMCODE void replay_unit(u32 u, u32 n0, u32 n1)
+/* the text value list k's page shows at pixel f at the end of a frame:
+ * lists >= sss last ran before the last move (each list runs once between
+ * moves, and a move follows scr(2)) */
+static inline u8 page_fv(u32 f, u32 k, u32 ss, const u8 *cur)
+{
+    return k >= ss ? prevwin[f] : cur[f];
+}
+
+/* after the flip: the other buffer gets the pixels the last frame drew,
+ * with the values the page shows (both logs); unit u: 32 records of log 0
+ * (u < U0), then log 1 */
+static RAMCODE void replay_unit(u32 u, u32 n0, u32 n1, u32 ss,
+                                const u8 *cur)
 {
     volatile u8 *fb = IMG_LINE(0);
     u32 U0 = (n0 + 31) / 32, i, e;
@@ -243,8 +265,8 @@ static RAMCODE void replay_unit(u32 u, u32 n0, u32 n1)
     }
     u32 i1 = i + 32 < e ? i + 32 : e;
     for (; i < i1; i++) {
-        u32 v = ent[l[i]];
-        fb[ENT_DI(v)] = (u8)ENT_VAL(v);
+        u32 r = l[i], f = r & 0x1FFF, k = r >> 13;
+        draw_pixel(f, k, page_fv(f, k, ss, cur), fb);
     }
 }
 
@@ -254,8 +276,8 @@ static u32 replay_units(u32 n0, u32 n1)
 }
 
 /* jobs for the slave (sh/slave.c), seq = the job's number. SCR: a = list
- * | gen << 16, b = fbuf; REPLAY: a = n0 | n1 << 16 (the logs); MARK: b =
- * fbuf. gen counts
+ * | gen << 16, b = fbuf; REPLAY: a = n0 | n1 << 16 (the logs), b = fbuf,
+ * rep_sss; MARK: b = fbuf. gen counts
  * the replays: the first SCR of a new one clears the slave's log (the
  * master took n1 and full before it). */
 RAMCODE void rayscrl_slave(u32 kind, u32 a, const void *b, u32 seq)
@@ -280,8 +302,9 @@ RAMCODE void rayscrl_slave(u32 kind, u32 a, const void *b, u32 seq)
         s_chg = wl[1].n - n0;
 #endif
     } else if (kind == JOB_RAY_REPLAY) {
-        u32 n0 = a & 0xFFFF, n1 = a >> 16;
-        SPLIT(1, tag, replay_units(n0, n1), replay_unit(u, n0, n1), );
+        u32 n0 = a & 0xFFFF, n1 = a >> 16, ss = rep_sss;
+        const u8 *cur = (const u8 *)b;
+        SPLIT(1, tag, replay_units(n0, n1), replay_unit(u, n0, n1, ss, cur), );
     } else if (kind == JOB_RAY_MARK) {
         const u8 *p = (const u8 *)b;
         SPLIT(1, tag, NW, chgb[u] = mark_word(p, u), );
@@ -364,7 +387,7 @@ void rayscrl_init(void)
             while (cnt--) {                 /* both buffers: the background */
                 u16 di = *p++;
                 u32 b8 = bg[di] ? bg[di] : ZERO_IDX;
-                ent[e++] = di | b8 << 16 | b8 << 24;
+                ent[e++] = di | b8 << 16;
             }
         }
         off[k][NFP] = (u16)e;
@@ -383,6 +406,8 @@ void rayscrl_init(void)
     fpos = 0;
     for (u32 i = 0; i < sizeof fwin; i++)
         fwin[i] = 0;
+    for (u32 i = 0; i < sizeof prevwin; i++)
+        prevwin[i] = 0;
     for (int i = 0; i < 768; i++) {
         demo_dac[i] = 0;
         tmppal[i] = mpal[i];                         /* :115-116 */
@@ -462,18 +487,18 @@ int rayscrl_frame(u32 steps70)
 #ifdef PART_PROF
         n_log_last = n0 + n1;
 #endif
-        u32 nu = replay_units(n0, n1);
-        split_post(JOB_RAY_REPLAY, n0 | n1 << 16, 0, nu);
-        u32 w = SPLIT(0, 0, nu, replay_unit(u, n0, n1), );
-        SPLIT_REST(w, nu, replay_unit(u, n0, n1));
+        u32 nu = replay_units(n0, n1), ss = sss;
+        const u8 *cur = fbuf;
+        rep_sss = ss;
+        split_post(JOB_RAY_REPLAY, n0 | n1 << 16, cur, nu);
+        u32 w = SPLIT(0, 0, nu, replay_unit(u, n0, n1, ss, cur), );
+        SPLIT_REST(w, nu, replay_unit(u, n0, n1, ss, cur));
         volatile u8 *fb = IMG_LINE(0);
-        for (int k = 0; k < 3; k++) {       /* a log was full: whole lists */
+        for (u32 k = 0; k < 3; k++) {       /* a log was full: whole lists */
             if (!(full & (1 << k)))
                 continue;
-            for (u32 e = off[k][0]; e < off[k][NFP]; e++) {
-                u32 v = ent[e];
-                fb[ENT_DI(v)] = (u8)ENT_VAL(v);
-            }
+            for (u32 f = 0; f < NFP; f++)
+                draw_pixel(f, k, page_fv(f, k, ss, cur), fb);
         }
         wl[0].n = 0;                        /* (the slave clears its own at */
         wl[0].full = 0;                     /* the next gen) */
