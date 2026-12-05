@@ -16,7 +16,8 @@ enum {
     JOB_MNT_REPLAY,         /* MNTSCRL: the slave's share of the replay */
     JOB_MNT_MARK,           /* MNTSCRL: the slave's share of the marking */
     JOB_RAY_SCR,            /* RAYSCRL: the slave's chunks of one scr */
-    JOB_RAY_REPLAY          /* RAYSCRL: the slave's share of the replay */
+    JOB_RAY_REPLAY,         /* RAYSCRL: the slave's share of the replay */
+    JOB_RAY_MARK            /* RAYSCRL: the slave's share of the marking */
 };
 
 void job_post(u32 kind, u32 a, const void *b);

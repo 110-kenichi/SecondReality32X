@@ -35,7 +35,8 @@ void s_main(void)
             else if (kind == JOB_MNT_SCR || kind == JOB_MNT_REPLAY ||
                      kind == JOB_MNT_MARK)
                 mntscrl_slave(kind, a, b, j);
-            else if (kind == JOB_RAY_SCR || kind == JOB_RAY_REPLAY)
+            else if (kind == JOB_RAY_SCR || kind == JOB_RAY_REPLAY ||
+                     kind == JOB_RAY_MARK)
                 rayscrl_slave(kind, a, b, j);
             sh->s_job_ticks = (u16)(frt_read() - t0);
             sh->s_job_mix = mixer_ticks_sum - m0;  /* of it, the mixer */
