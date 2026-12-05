@@ -4,3 +4,4 @@
 *.32x binary
 *.S3M binary
 *.s3m binary
+assets/** -text
