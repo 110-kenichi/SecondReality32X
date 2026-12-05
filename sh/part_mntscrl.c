@@ -628,7 +628,7 @@ int mntscrl_frame(u32 steps70)
     /* I the mixer interrupt's share of V (V - I is the slave's own work),
      * L entries the slave changed in it (K is the master's), A the last
      * mix of one buffer was replaced by F: buffers the mixer's interrupt
-     * had to mix itself since the start (sh/mixer.c mixer_poll) */
+     * had to mix itself since the start (sh/mixer.c mixer_poll_piece) */
     q = buf;
     q = text_str(q, "I"); q = text_udec(q, CUR(s_scr_i), 5);
     q = text_str(q, " L"); q = text_udec(q, *(volatile u32 *)CACHE_THROUGH(&s_chg), 5);

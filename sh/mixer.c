@@ -16,7 +16,8 @@
  *
  * Where the mixing runs: the DMA interrupt only starts the next buffer and
  * queues the one that ended; the slave's main loop mixes it between jobs
- * (mixer_poll). Mixing one buffer takes about 3400..3900 FRT counts
+ * (mixer_poll_piece, in pieces: MIX_PIECE). Mixing one buffer takes
+ * about 3400..3900 FRT counts
  * (2026-12-05 hardware, A on the MNTSCRL measurement screen); in the
  * interrupt it stopped the slave in the middle of a job's unit, and the
  * master waited for it (T 5869: P 2594 + the slave's V 5772, of it 3911
@@ -89,8 +90,8 @@ volatile u32 mixer_ticks_sum;
 static volatile u32 n_queued;       /* buffers ended (the DMA interrupt) */
 static volatile u32 n_mixed;        /* of them mixed again */
 static u32 next_mix;                /* the oldest buffer not mixed yet */
-static volatile u8 mixing;          /* mixer_poll is mixing (or checking) */
-static u32 mixed_voices;            /* bit i: voice i was mixed in mix_buffer */
+static volatile u8 mixing;          /* mixer_poll_piece is mixing (or checking) */
+static u32 mixed_voices;            /* bit i: voice i was mixed in the buffer */
 
 static u32 rd32(u32 rom_ofs)
 {
@@ -189,22 +190,36 @@ static void mix_voice(voice *v, s32 *out, u32 n)
     v->pos = pos;
 }
 
-static void mix_buffer(u32 b)
-{
-    volatile shared_block *sh = SHARED;
-    u32 *out = buf[b];
-    u32 done = 0;
+/* A buffer is mixed in pieces of MIX_PIECE samples (about 600 FRT counts
+ * of the 3400..3900 a buffer takes), so a job the master posts while the
+ * slave mixes waits at most one piece (sh/slave.c does jobs first).
+ * 2026-12-05 hardware, RAYSCRL where the sword's hilt is largest: the
+ * slave began its share of a scr about 4100 counts late (P 5877, V 1756),
+ * as it was mixing a whole buffer. State of the buffer being mixed: */
+#define MIX_PIECE   64
+static u32 mix_b, mix_done, mix_c0, mix_dt;
+static u8 mix_open;
 
+static void mix_begin(u32 b)
+{
     buf_pos[b] = pos_now;
     buf_zinfo[b] = zinfo_now;
     buf_ticks[b] = ticks_now;
-
     mixed_voices = 0;
     for (u32 i = 0; i < BUF_SAMPLES; i++)
         acc[0][i] = acc[1][i] = 0;
+    mix_b = b;
+    mix_done = 0;
+    mix_c0 = cmd_count;
+    mix_open = 1;
+}
 
-    while (done < BUF_SAMPLES) {
-        u32 n = BUF_SAMPLES - done;
+/* samples mix_done .. lim of the open buffer */
+static void mix_upto(u32 lim)
+{
+    volatile shared_block *sh = SHARED;
+    while (mix_done < lim) {
+        u32 n = lim - mix_done;
         if (!tick_left && !next_tick()) {
             if (song)
                 sh->s_underruns++;          /* no record: keep the voices going */
@@ -215,19 +230,24 @@ static void mix_buffer(u32 b)
             voice *v = &vc[i];
             if (v->active && !v->ended && v->data) {
                 mixed_voices |= 1u << i;
-                mix_voice(v, &acc[v->right][done], n);
+                mix_voice(v, &acc[v->right][mix_done], n);
             }
         }
-        done += n;
+        mix_done += n;
         if (tick_left)
             tick_left -= n;
     }
+}
 
+static void mix_end(void)
+{
+    u32 *out = buf[mix_b];
     for (u32 i = 0; i < BUF_SAMPLES; i++) {
         u32 l = (u32)(PWM_CENTER + (acc[0][i] >> MIX_SHIFT));
         u32 r = (u32)(PWM_CENTER + (acc[1][i] >> MIX_SHIFT));
         out[i] = l << 16 | r;
     }
+    mix_open = 0;
 }
 
 static void dma_start(u32 b)
@@ -239,30 +259,49 @@ static void dma_start(u32 b)
     SH2_DMA_CHCR1 = 0x18E5;
 }
 
-/* mix the oldest queued buffer (it plays after the other two) */
-static void mix_next(void)
+/* one piece of the oldest queued buffer (it plays after the other two);
+ * 1 when that finished the buffer */
+static int mix_piece(void)
 {
     volatile shared_block *sh = SHARED;
-    u32 b = next_mix;
-    u32 c0 = cmd_count;
     u16 t0 = frt_read();
-    mix_buffer(b);
-    u32 dt = (u16)(frt_read() - t0);
+    if (!mix_open)
+        mix_begin(next_mix);
+    u32 lim = mix_done + MIX_PIECE;
+    if (lim > BUF_SAMPLES)
+        lim = BUF_SAMPLES;
+    mix_upto(lim);
+    int fin = mix_done == BUF_SAMPLES;
+    if (fin)
+        mix_end();
+    mix_dt += (u16)(frt_read() - t0);
+    if (!fin)
+        return 0;
+    u32 dt = mix_dt;
+    mix_dt = 0;
     sh->s_mix_ticks = dt;
     mixer_ticks_sum += dt;
     if (dt > sh->s_mix_max) {               /* where the worst buffer was */
         sh->s_mix_max = dt;
         sh->s_max_buffer = sh->s_mix_buffers;
-        sh->s_max_pos = buf_pos[b];
-        sh->s_max_cmds = cmd_count - c0;
+        sh->s_max_pos = buf_pos[mix_b];
+        sh->s_max_cmds = cmd_count - mix_c0;
         u32 nv = 0;
         for (u32 m = mixed_voices; m; m >>= 1)
             nv += m & 1;
         sh->s_max_voices = nv;
     }
     sh->s_mix_buffers++;
-    next_mix = b + 1 == NBUF ? 0 : b + 1;
+    next_mix = mix_b + 1 == NBUF ? 0 : mix_b + 1;
     n_mixed++;
+    return 1;
+}
+
+/* the rest of the oldest queued buffer */
+static void mix_next(void)
+{
+    while (!mix_piece())
+        ;
 }
 
 /* DMA channel 1 transfer end (sh/start.s slav_irq level 4) */
@@ -288,14 +327,17 @@ void mixer_dma_irq(void)
     n_queued++;
 }
 
-/* slave main loop: mix the buffers the DMA interrupt queued */
-void mixer_poll(void)
+/* slave main loop, between jobs: one piece; 0 if nothing was queued */
+int mixer_poll_piece(void)
 {
+    if (n_queued == n_mixed)
+        return 0;
     mixing = 1;                             /* first: the interrupt then
                                              * leaves the buffer to us */
-    while (n_queued != n_mixed)
-        mix_next();
+    if (n_queued != n_mixed)
+        mix_piece();
     mixing = 0;
+    return 1;
 }
 
 /* CMD interrupt from the 68000: take one packet (sh/start.s slav_irq level 8,
@@ -407,8 +449,11 @@ void mixer_init(void)
     }
 
     MARS_COMM(COMM_OFS_CONSUMED) = SLAVE_STAGE_DMA;
-    for (u32 b = 0; b < NBUF; b++)
-        mix_buffer(b);                      /* silence until the first song */
+    for (u32 b = 0; b < NBUF; b++) {
+        mix_begin(b);                       /* silence until the first song */
+        mix_upto(BUF_SAMPLES);
+        mix_end();
+    }
     playing_buf = 0;
     dma_start(0);
 
