@@ -6,7 +6,7 @@ usage: make_data.py <out data.bin> <work dir>
 Layout (common/sound_ipc.h): 'SRD1', u32 count, then per entry
 u32 rom offset, u32 size, u8 pan mask, 3 pad bytes; then the files.
 
-MUSIC0
+MUSIC0 (and MUSIC1, entry 5, the same way without the tempo patch)
 - source: assets/music/MUSIC0.S3M = reference/SecondReality/MAIN/MUSIC0.S3M
   (the module of the original demo, order list with its 0xFE / 0xFF entries)
 - pattern data descrambled first (decode_patterns)
@@ -145,6 +145,9 @@ entries = [
     # ENDSCRL.EXE at run time, MAIN.C:101; the buffer after it is 0, MAIN.C:52)
     raw_file('endfont', 'assets/endscrl/endscrl_font.bin', 25 * 1550),
     raw_file('endtext', 'assets/endscrl/endscrol.txt', nul=True),
+    # 5 DATA_MUSIC1: reference/SecondReality/MAIN/MUSIC1.S3M, no tempo patch
+    # (STARTMUS.C:259-262 loads it as it is)
+    convert_music('music1', 'assets/music/MUSIC1.S3M', None),
 ]
 
 head = 8 + 12 * len(entries)
@@ -153,9 +156,20 @@ body = bytearray()
 dir_ = bytearray(struct.pack('>II', 0x53524431, len(entries)))
 for data, pan, read_end in entries:
     rom = DATA_BASE + first + len(body)
-    # everything before the samples is read by the 68000 through its fixed window
+    # everything before the samples is read by the 68000: below 512 KB
+    # through the fixed window, or from 512 KB on inside one MB through the
+    # bank window (common/sound_ipc.h)
     if read_end is not None:
-        assert rom + read_end <= MD_ROM_LIMIT, 'song header/patterns beyond the 68000 window'
+        def readable(r):
+            e = r + read_end
+            return e <= MD_ROM_LIMIT or (r >= MD_ROM_LIMIT and r >> 20 == (e - 1) >> 20)
+        if not readable(rom):
+            # start at the next MB (then inside one bank) or at 512 KB
+            nxt = max(MD_ROM_LIMIT, (rom + 0xFFFFF) & ~0xFFFFF) if rom >= MD_ROM_LIMIT \
+                else MD_ROM_LIMIT
+            body += b'\0' * (nxt - rom)
+            rom = nxt
+        assert readable(rom), f'song header/patterns at {rom:#x} not readable by the 68000'
     dir_ += struct.pack('>IIB3x', rom, len(data), pan)
     body += data + b'\0' * ((-len(data)) % 16)
 out = dir_ + b'\0' * (first - head) + body

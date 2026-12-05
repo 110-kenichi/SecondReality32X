@@ -38,6 +38,9 @@ void demo_dac_upload(void);
 int demo_musplus(void);
 int demo_musplus_reached(int *armed, int lo);
 
+/* U2.ASM restartmus: the 68000 starts module song (0/1) at order */
+void demo_music(u32 song, u32 order);
+
 /* 320x200 8bpp picture (tools/make_data.py) into the back buffer */
 void demo_draw_picture(const u8 *pixels);
 

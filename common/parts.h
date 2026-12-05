@@ -40,10 +40,30 @@ enum {
  * port's table (SecondReality-A1200 src/m2/main.c start_pos, its notes:
  * MUSIC1 from order 0 after BEGLOGO, U2.ASM:817-821; U2E 18, hidden 70,
  * ENDLOGO 25, U2.ASM:866-907; the others a little before the part).
- * Only MUSIC0 (section 0) is in the ROM so far. */
+ * PART_START_SONG_INIT: which module (0 = MUSIC0, 1 = MUSIC1). */
 #define PART_START_ORDER_INIT { \
     0, 11, 13, 13,                      /* ALKU U2A PAM BEGLOGO      (MUSIC0) */ \
     0, 12, 16, 16, 33, 39, 52, 64, 74, 78, 82, /* GLENZ .. JPLOGO (MUSIC1) */ \
     70, 25, 43, 18, 25 }                /* DDSTARS ENDLOGO ENDSCRL U2E CRED */
+#define PART_START_SONG_INIT { \
+    0, 0, 0, 0, \
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, \
+    0, 0, 0, 0, 0 }
+
+/* Music restarts between parts in the normal run (U2.ASM restartmus,
+ * ax = module, bx = order): before GLENZ MUSIC1 from order 0 (:815-818),
+ * before U2E MUSIC0 from order 18 (:880-885). Not when the part is the
+ * first one run (the 68000 starts the start table's music then). */
+#define MUSIC_BEFORE_GLENZ  1, 0
+#define MUSIC_BEFORE_U2E    0, 18
+
+/* Master -> 68000 music request in COMM8 (demo builds only; the
+ * measurement build, TESTPAT, uses COMM8 for the pad, 68000 -> master).
+ * One writer per register: in the demo only the master writes COMM8.
+ *   bits 15..12 request number (1..15, then 1 again; 0 = none yet)
+ *   bit  8      module (0 MUSIC0, 1 MUSIC1)
+ *   bits 7..0   order */
+#define MUSREQ(seq, song, order) \
+    ((unsigned short)((seq) << 12 | (song) << 8 | (order)))
 
 #endif

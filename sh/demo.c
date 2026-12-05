@@ -78,6 +78,15 @@ int demo_musplus_reached(int *armed, int lo)
     return *armed;
 }
 
+/* U2.ASM restartmus from the master: ask the 68000 (md/main.c) to start
+ * module `song` (0 MUSIC0, 1 MUSIC1) at `order` (common/parts.h MUSREQ) */
+void demo_music(u32 song, u32 order)
+{
+    static u32 seq;
+    seq = seq % 15 + 1;                      /* 1..15 */
+    MARS_COMM8 = MUSREQ(seq, song & 1, order & 0xFF);
+}
+
 void demo_draw_picture(const u8 *pixels)
 {
     /* 32-bit reads from ROM, 32-bit writes to the frame buffer (AGENTS.md) */
@@ -107,12 +116,21 @@ int m_main(void)
     frt_init();
     video_init();
     MARS_INTMASK_LO = MARS_INT_V;   /* master VBlank interrupt (sh/vbl.h) */
+    MARS_COMM8 = 0;                 /* no music request yet (parts.h MUSREQ) */
 
     u32 i = 0;                  /* START_PART's place in the run order */
     while (i < sizeof run_order && run_order[i] != START_PART)
         i++;
-    for (; i < sizeof run_order && parts[run_order[i]].init; i++) {
+    for (; i < sizeof run_order; i++) {
         const part_def *p = &parts[run_order[i]];
+        if (run_order[i] != START_PART) {       /* music between parts */
+            if (run_order[i] == PART_GLENZ)
+                demo_music(MUSIC_BEFORE_GLENZ);
+            if (run_order[i] == PART_U2E)
+                demo_music(MUSIC_BEFORE_U2E);
+        }
+        if (!p->init)                           /* not ported yet: stop here */
+            break;
         p->init();
         u32 last = g_vbl.count, acc = 0;
         for (;;) {

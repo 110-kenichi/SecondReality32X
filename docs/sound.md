@@ -140,9 +140,15 @@
 - `tools/make_data.py` が `build/data.bin` を作り、`tools/fixrom.py` が
   ROM の 0x40000 に置く。
 - 先頭は目録: 'SRD1'、件数、各項目 (ROM オフセット、サイズ、パン)。
-- 68000 は ROM の先頭 512 KB を 0x880000 から読む (バンク切り替えなし)。
-  曲のヘッダ・楽器表・パターンがこの範囲に入ることは make_data.py が確かめる。
-  MUSIC1 を足すときは 0x900000 のバンク窓を使う必要がありそう (未対応)。
+- 68000 は ROM の先頭 512 KB を 0x880000 から読む。512 KB より後は、バンク
+  レジスタ 0xA15104 に MB 番号を書いて 0x900000 の 1 MB 窓から読む
+  (`md/main.c rom_data`)。曲のヘッダ・楽器表・パターンがどちらかの窓の
+  1 つに収まることは make_data.py が確かめ、必要なら次の MB の先頭へずらす。
+- MUSIC1 (目録 5) は原作 MUSIC1.S3M (テンポの書き換えなし、STARTMUS.C:259-262)。
+- 曲の切り替え (U2.ASM restartmus): デモではマスターが COMM8 に要求を書き
+  (`common/parts.h MUSREQ`、番号・曲・オーダー)、68000 が止めて読み直して鳴らす。
+  BEGLOGO の後に MUSIC1 オーダー 0 (:815-818)、U2E の前に MUSIC0 オーダー 18
+  (:880-885)。計測画面の版 (TESTPAT) では COMM8 はパッド。
 - MUSIC0 は原作 `reference/SecondReality/MAIN/MUSIC0.S3M` を変換したもの
   (Unlicense、`assets/music/UNLICENSE.txt`)。A1200 版が使った Modland の std 版は、
   オーダーリストが原作と違う (0xFE が無く、0xFF の 4 か所がパターン 31)。

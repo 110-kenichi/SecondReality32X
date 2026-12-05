@@ -23,7 +23,7 @@ typedef signed long s32;
 #define MARS_SYS_INTMSK    MARS_REG16(0x00)   /* bit 15 FM: SH2 owns the VDP */
 /* COMM registers: who writes which is in common/sound_ipc.h */
 #define MARS_COMM(ofs)     MARS_REG16(0x20 + (ofs))
-#define MARS_COMM8         MARS_REG16(0x28)   /* pad 1 (written by 68000) */
+#define MARS_COMM8         MARS_REG16(0x28)   /* TESTPAT: pad 1 (68000); demo: music request (master, parts.h) */
 
 /* 32X interrupt mask (low byte of 0x20004000, separate per CPU):
  * V = 0x08 (master, sh/vbl.h), CMD = 0x02 (d32xr crt0.s:851 "cmd enabled") */

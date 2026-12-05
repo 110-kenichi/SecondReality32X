@@ -14,7 +14,7 @@ MUSIC1 をオーダー 0 から、U2.ASM:806-821) を作ってから。
 | 1 | BEGLOGO | 静止画 + パレットフェード。**済み** (`sh/part_beglogo.c`) |
 | 2 | ENDLOGO | 静止画のフラッシュ / フェード + 音楽マーカー待ち。**済み** (`sh/part_endlogo.c`、`make DEFS=-DSTART_PART=16` で単体確認) |
 | 3 | ENDSCRL | 縦スクロール。**済み** (`sh/part_endscrl.c`)。縦横とも 2x2 の平均 (フィルタ縮小、2026-12-05 ユーザー指示)。`-DSTART_PART=17` |
-| 4 | (曲切り替え) | MUSIC1 を ROM へ、マスター → 68000 の曲指定 |
+| 4 | (曲切り替え) | MUSIC1 を ROM へ、マスター → 68000 の曲指定。**済み** (docs/sound.md) |
 | 5 | MINVBALL | 512 ドット。ピクセル系の最初 (4 ピクセル 32bit 詰めの土台) |
 | 6 | TUNNELI | ドット + 表 |
 | 7 | RAYSCRL / MNTSCRL | オフセットリストで背景を書き換えるだけ。データ再利用可 |
@@ -87,4 +87,4 @@ CREDITS などは最終版と違う。違いがある所は C++ 版 (`XorJS/Seco
 - `demo_dac[768]`: 原作の VGA DAC (0..63) をそのまま持ち、`demo_dac_upload()` で
   32X のパレット (5bit = 値 >> 1) へ。パレット計算は原作の式のまま書ける。
 - 音楽: 68000 が起動時に `start_order[START_PART]` から鳴らす (`md/main.c`)。
-  パートから曲を切り替える経路はまだ無い (上の順 4)。
+  パートの間の曲の切り替えは `demo_music()` (U2.ASM restartmus、docs/sound.md)。

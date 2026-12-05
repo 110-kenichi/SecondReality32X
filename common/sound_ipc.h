@@ -13,14 +13,20 @@
  *   +4  u32 entry count
  *   +8  entries of DIR_ENTRY_SIZE bytes: u32 rom offset, u32 size,
  *       u8 pan mask (bit i set = voice i on the right), 3 bytes pad
- * All big-endian. The SH2 reads ROM at 0x02000000 + offset; the 68000 reads
- * the first 512 KB at 0x880000 + offset (fixed window, no bank switching).
- * make_data.py checks that every song's header, orders, instruments and
- * patterns (everything the 68000 reads) end below 512 KB. */
+ * All big-endian. The SH2 reads ROM at 0x02000000 + offset. The 68000 reads
+ * the first 512 KB at 0x880000 + offset (fixed window); data from 512 KB on
+ * through the 1 MB window 0x900000 + (offset & 0xFFFFF) after writing the
+ * MB number (offset >> 20) to the bank set register 0xA15104 (32X hardware
+ * manual, 68000 side registers). make_data.py checks that every song's
+ * header, orders, instruments and patterns (everything the 68000 reads)
+ * either end below 512 KB or start at 512 KB or later inside one MB. */
 #define DATA_BASE       0x00040000UL    /* SH2 program must stay below this */
 #define DATA_MAGIC      0x53524431UL    /* 'SRD1' */
 #define DIR_ENTRY_SIZE  12
 #define DATA_MUSIC0     0               /* directory index */
+#define DATA_MUSIC1     5               /* directory index */
+#define MD_BANK_WINDOW  0x00900000UL    /* 68000 view of the selected MB */
+#define MD_BANK_REG     0x00A15104UL
 #define MD_ROM_WINDOW   0x00880000UL    /* 68000 view of ROM 0..512K */
 #define MD_ROM_LIMIT    0x00080000UL
 
