@@ -18,6 +18,7 @@ int test_main(void);
 
 static const part_def parts[PART_COUNT] = {
     [PART_BEGLOGO] = { "BEGLOGO", beglogo_init, beglogo_frame },
+    [PART_MINVBALL] = { "MINVBALL", minvball_init, minvball_frame },
     [PART_ENDLOGO] = { "ENDLOGO", endlogo_init, endlogo_frame },
     [PART_ENDSCRL] = { "ENDSCRL", endscrl_init, endscrl_frame },
 };

@@ -88,4 +88,15 @@ typedef signed long s32;
 #define PAD_A      0x0040
 #define PAD_START  0x0080
 
+/* SH7604 division unit, 32 / 32 signed (SH7604 hardware manual, DIVU:
+ * DVSR 0xFFFFFF00, DVDNT 0xFFFFFF04; the read waits for the result,
+ * 39 cycles). Same result as C's / (toward zero). Not for code that an
+ * interrupt using the unit can cut into. */
+static inline s32 hw_div(s32 n, s32 d)
+{
+    *(volatile s32 *)0xFFFFFF00 = d;
+    *(volatile s32 *)0xFFFFFF04 = n;
+    return *(volatile s32 *)0xFFFFFF04;
+}
+
 #endif

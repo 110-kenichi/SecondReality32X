@@ -96,8 +96,8 @@ def convert_picture_400(name, src):
     """An original 320x400 picture (*.UP, BEG/READP.C) for a 320x200 part:
     palette as stored (VGA 0..63, 768 bytes) + 200 lines.
     The 400-line parts are shown at half height (design doc, 2026-12-04).
-    Each new line is the filtered pair of lines 2y, 2y+1 (user instruction
-    2026-12-05: shrink with a filter, not by dropping lines): the two
+    Each new line is the filtered pair of lines 2y, 2y+1 (instruction relayed
+    by the coordinator 2026-12-05: shrink with a filter, not by dropping lines): the two
     pixels' colours averaged (box filter, the same as bilinear for an exact
     2:1), then the nearest colour (6-bit RGB distance) among the colour
     numbers the picture already uses. No new colours: the parts fade by
@@ -134,6 +134,20 @@ def raw_file(name, src, size=None, nul=False):
     return data + (b'\0' if nul else b''), 0, None
 
 
+def inc_words(name, src, count):
+    """An assembler table of `dw` words (e.g. DOTS/SIN1024.INC) as big-endian
+    s16, for the SH2."""
+    import re
+    words = []
+    for line in open(os.path.join(ROOT, src), encoding='ascii'):
+        line = line.split(';')[0].strip()
+        if line.lower().startswith('dw'):
+            words += [int(v) for v in re.split(r'[,\s]+', line[2:].strip()) if v]
+    assert len(words) == count, (name, len(words))
+    print(f'{name}: {count} words')
+    return struct.pack('>%dh' % count, *words), 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
@@ -148,6 +162,8 @@ entries = [
     # 5 DATA_MUSIC1: reference/SecondReality/MAIN/MUSIC1.S3M, no tempo patch
     # (STARTMUS.C:259-262 loads it as it is)
     convert_music('music1', 'assets/music/MUSIC1.S3M', None),
+    # 6 sh/part_minvball.c: reference/SecondReality/DOTS/SIN1024.INC
+    inc_words('dotsin', 'assets/dots/SIN1024.INC', 1024),
 ]
 
 head = 8 + 12 * len(entries)

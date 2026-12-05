@@ -11,7 +11,7 @@
  * (MAIN.C:21-41; the font uses values 0..3 only). The 32X shows 320 pixels
  * across, so (user decision 2026-12-05: "ENDSCRL の画面の作り方は A で"):
  *   half across and half down, by a 2x2 box filter (the average of the
- *   four pixels' greys, 13 levels; user instruction 2026-12-05: shrink with
+ *   four pixels' greys, 13 levels; instruction relayed by the coordinator 2026-12-05: shrink with
  *   a filter, not by dropping lines). The pairs of rows start at each text
  *   line's row 0: (0,1) .. (12,13) .., so every text line looks the same.
  *   History: A first took every other scan line; on hardware the letters'
