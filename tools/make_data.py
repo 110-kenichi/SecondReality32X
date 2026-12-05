@@ -96,8 +96,8 @@ def convert_picture_400(name, src):
     """An original 320x400 picture (*.UP, BEG/READP.C) for a 320x200 part:
     palette as stored (VGA 0..63, 768 bytes) + 200 lines.
     The 400-line parts are shown at half height (design doc, 2026-12-04).
-    Each new line is the filtered pair of lines 2y, 2y+1 (instruction relayed
-    by the coordinator 2026-12-05: shrink with a filter, not by dropping lines): the two
+    Each new line is the filtered pair of lines 2y, 2y+1 (user instruction
+    2026-12-05: shrink with a filter, not by dropping lines): the two
     pixels' colours averaged (box filter, the same as bilinear for an exact
     2:1), then the nearest colour (6-bit RGB distance) among the colour
     numbers the picture already uses. No new colours: the parts fade by
