@@ -265,6 +265,13 @@ int mntscrl_frame(u32 steps70)
     text_draw(4, 2, buf);
 #endif
     demo_dac_upload();
+#ifdef PART_PROF
+    {   /* overlay colours 1, 2 readable: the part's palette has them dark
+         * (2026-12-05 hardware: no text seen). Measurement build only. */
+        static const u16 tp[2] = { COLOR(31, 31, 31), COLOR(2, 2, 2) };
+        video_set_palette(tp, 1, 2);
+    }
+#endif
     video_flip_request();
     flip_pending = 1;
     return done;
