@@ -74,6 +74,11 @@
  * the font pixels with old[f] != old[f + 1] go to chg[], and the next scr
  * of each list visits only the entries of those pixels (off[k][f] .. next).
  * The first scr of each list visits every entry (val[] = background then).
+ * Fifth version (2026-12-05 hardware, 488002d: T = 5361 for K = 1783
+ * changed pixels, about 3 counts = 96 cycles a pixel; R = 3001 for 3491):
+ * the time is per visited entry now, and dis / bgv / val were three arrays
+ * (three cache lines to fill for one entry; a line fill from SDRAM is
+ * about 46 cycles, p8bench A). They are one word per entry now.
  */
 #include "demo.h"
 #include "video.h"
@@ -107,15 +112,19 @@ static u8 fpal[768], tmppal[768];
 static u16 scp, sss, y, fp;
 static int phase, fadeout, quit, armed, flip_pending;
 /* in part_work (see "Fourth version" above):
- *   dis[e], bgv[e], val[e]  per entry e (screen offset, background there,
- *                           the value the original's page shows there);
+ *   ent[e]                  per entry e: screen offset (dis), background
+ *                           there (bgv), the value the original's page
+ *                           shows there (val);
  *                           entries in list order, font pixel order
  *   off[k][f]               first entry of list k for font pixel f
  *                           (off[k][FONT_W*FONT_H] = the end)
  *   chg[]                   font pixels the last move changed (n_chg)
  *   wlog[]                  entries written this frame (n_log, log_max) */
-static u16 *dis, *off[3], *chg, *wlog;
-static u8 *bgv, *val;
+static u32 *ent;               /* dis | bgv << 16 | val << 24 (one word, see
+                                 * "Fifth version") */
+static u16 *off[3], *chg, *wlog;
+#define ENT_DI(v)  ((v) & 0xFFFF)
+#define ENT_VAL(v) ((v) >> 24)
 static u32 n_chg, n_log, log_max;
 static u8 log_full;             /* bits: lists to copy whole (log full) */
 static u8 ran;                  /* bits: lists that had their first pass */
@@ -132,10 +141,11 @@ static u16 t_scr, n_scr_chg;    /* the last scr: FRT counts, pixels changed */
  * background + font value) */
 static inline u16 *put(u32 e, u8 fv, volatile u8 *fb, u16 *lg)
 {
-    u8 c = (u8)(bgv[e] + fv);
-    if (c != val[e]) {
-        val[e] = c;
-        fb[dis[e]] = c;
+    u32 v = ent[e];
+    u8 c = (u8)((v >> 16) + fv);
+    if (c != ENT_VAL(v)) {
+        ent[e] = (v & 0x00FFFFFFu) | (u32)c << 24;
+        fb[ENT_DI(v)] = c;
         if (lg < wlog + log_max)
             *lg++ = (u16)e;
         else
@@ -228,9 +238,7 @@ void mntscrl_init(void)
         }
     }
     u8 *w = (u8 *)part_work;
-    dis = take(&w, n * 2);
-    bgv = take(&w, n);
-    val = take(&w, n);
+    ent = take(&w, n * 4);
     for (int k = 0; k < 3; k++)
         off[k] = take(&w, (NFP + 1) * 2);
     chg = take(&w, (NFP + FONT_H) * 2);
@@ -246,8 +254,8 @@ void mntscrl_init(void)
             off[k][f] = (u16)e;
             for (u16 cnt = *p++; cnt; cnt--, e++) {
                 u16 di = *p++;
-                dis[e] = di;
-                bgv[e] = val[e] = bg[di];   /* both buffers: the background */
+                u32 b = bg[di];             /* both buffers: the background */
+                ent[e] = di | b << 16 | b << 24;
             }
         }
         off[k][NFP] = (u16)e;
@@ -353,13 +361,13 @@ int mntscrl_frame(u32 steps70)
         volatile u8 *fb = IMG_LINE(0);
         for (u32 i = 0; i < n_log; i++) {
             u32 e = wlog[i];
-            fb[dis[e]] = val[e];
+            fb[ENT_DI(ent[e])] = (u8)ENT_VAL(ent[e]);
         }
         for (int k = 0; k < 3; k++) {       /* log was full: whole lists */
             if (!(log_full & (1 << k)))
                 continue;
             for (u32 e = off[k][0]; e < off[k][NFP]; e++)
-                fb[dis[e]] = val[e];
+                fb[ENT_DI(ent[e])] = (u8)ENT_VAL(ent[e]);
         }
     }
 #ifdef PART_PROF
