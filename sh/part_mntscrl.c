@@ -71,7 +71,7 @@
  * The pass is only needed where the font changed: between two scr of the
  * same list the font moved exactly once (scr(0), (1), (2), move), and the
  * move gives new[f] = old[f + 1] (+ the 31 column pixels). So at the move
- * the font pixels with old[f] != old[f + 1] go to chg[], and the next scr
+ * the font pixels with old[f] != old[f + 1] are marked, and the next scr
  * of each list visits only the entries of those pixels (off[k][f] .. next).
  * The first scr of each list visits every entry (val[] = background then).
  * Fifth version (2026-12-05 hardware, 488002d: T = 5361 for K = 1783
@@ -79,6 +79,13 @@
  * the time is per visited entry now, and dis / bgv / val were three arrays
  * (three cache lines to fill for one entry; a line fill from SDRAM is
  * about 46 cycles, p8bench A). They are one word per entry now.
+ * Sixth version (2026-12-05 hardware, 2a03f1b, four readings: T = 4606 ..
+ * 6071 for K = 1096 .. 1876, so T ~ 2550 + 1.9 K): 2550 a scr went on
+ * walking the changed-pixel list (all of it; each list maps only about a
+ * quarter of the font pixels: POS1..3 1830, 1844, 1841 of 7347, counted
+ * 2026-12-05). Now the changed pixels
+ * are bits, ANDed 32 at a time with the bits of the pixels list k maps
+ * (has[k]), and only those are visited.
  */
 #include "demo.h"
 #include "video.h"
@@ -101,7 +108,7 @@ static u8 fbuf[FBUF_W * FONT_H];
 /* the font window: font = fwin + fpos; the move one byte left is fpos + 1
  * (the byte after the window is 0, as font[237*31] of the original after
  * the column copy). When fpos reaches FWIN_SLIDE the window is copied back
- * to the start (at the start of a frame: chg[] holds window places, so it
+ * to the start (at the start of a frame: chgb[] holds window places, so it
  * stays valid). */
 #define FONT_N      (FONT_W * FONT_H + 1)
 #define FWIN_SLIDE  4096
@@ -118,14 +125,17 @@ static int phase, fadeout, quit, armed, flip_pending;
  *                           entries in list order, font pixel order
  *   off[k][f]               first entry of list k for font pixel f
  *                           (off[k][FONT_W*FONT_H] = the end)
- *   chg[]                   font pixels the last move changed (n_chg)
+ *   chgb[] (static)         bit per font pixel: the last move changed it
+ *   has[k][] (static)       bit per font pixel: list k has entries for it
  *   wlog[]                  entries written this frame (n_log, log_max) */
 static u32 *ent;               /* dis | bgv << 16 | val << 24 (one word, see
                                  * "Fifth version") */
-static u16 *off[3], *chg, *wlog;
+static u16 *off[3], *wlog;
+#define NW ((FONT_W * FONT_H + 31) / 32)   /* words of a font pixel bit set */
+static u32 chgb[NW], has[3][NW];        /* bit 31 of word w = pixel 32 w */
 #define ENT_DI(v)  ((v) & 0xFFFF)
 #define ENT_VAL(v) ((v) >> 24)
-static u32 n_chg, n_log, log_max;
+static u32 n_log, log_max;
 static u8 log_full;             /* bits: lists to copy whole (log full) */
 static u8 ran;                  /* bits: lists that had their first pass */
 #ifdef PART_PROF
@@ -170,11 +180,20 @@ static void scr(void)                       /* READ2.PAS:56-91 */
             for (u32 e = o[f]; e < o[f + 1]; e++)
                 lg = put(e, fnt[f], fb, lg);
     } else {                                /* only the moved font pixels */
-        for (u32 i = 0; i < n_chg; i++) {
-            u32 f = chg[i];
-            u32 e = o[f], e1 = o[f + 1];
-            for (; e < e1; e++)
-                lg = put(e, fnt[f], fb, lg);
+        const u32 *hk = has[sss];           /* ... that list sss maps */
+        for (u32 wi = 0; wi < NW; wi++) {
+            u32 m = chgb[wi] & hk[wi];
+            u32 f = wi * 32;
+            while (m) {
+                while (!(m & 0xFF000000u)) { m <<= 8; f += 8; }
+                if (m & 0x80000000u) {
+                    u32 e = o[f], e1 = o[f + 1];
+                    for (; e < e1; e++)
+                        lg = put(e, fnt[f], fb, lg);
+                }
+                m <<= 1;
+                f++;
+            }
         }
     }
     n_log = (u32)(lg - wlog);
@@ -188,25 +207,27 @@ static void scr(void)                       /* READ2.PAS:56-91 */
          * then the column copy), and the 31 column pixels. 4 bytes at a
          * time: w = old[f..f+3], (w << 8 | old[f+4]) = old[f+1..f+4]. */
         const u8 *p = font;
-        u16 *c = chg;
+#define CHG(f) (chgb[(f) >> 5] |= 0x80000000u >> ((f) & 31))
+        for (u32 i = 0; i < NW; i++)
+            chgb[i] = 0;
         u32 f = 0;
         for (; f < NFP - 1 && ((u32)(p + f) & 3); f++)
-            if (p[f] != p[f + 1]) *c++ = (u16)f;
+            if (p[f] != p[f + 1]) CHG(f);
         for (; f + 4 <= NFP - 1; f += 4) {
             u32 w = LOAD_BE32(p + f);
             u32 x = w ^ (w << 8 | p[f + 4]);
             if (x) {
-                if (x & 0xFF000000u) *c++ = (u16)f;
-                if (x & 0x00FF0000u) *c++ = (u16)(f + 1);
-                if (x & 0x0000FF00u) *c++ = (u16)(f + 2);
-                if (x & 0x000000FFu) *c++ = (u16)(f + 3);
+                if (x & 0xFF000000u) CHG(f);
+                if (x & 0x00FF0000u) CHG(f + 1);
+                if (x & 0x0000FF00u) CHG(f + 2);
+                if (x & 0x000000FFu) CHG(f + 3);
             }
         }
         for (; f < NFP - 1; f++)
-            if (p[f] != p[f + 1]) *c++ = (u16)f;
-        for (int r = 0; r < FONT_H; r++)    /* f = r*237+236 may be twice: */
-            *c++ = (u16)(r * FONT_W + 236); /* the second time c == val */
-        n_chg = (u32)(c - chg);
+            if (p[f] != p[f + 1]) CHG(f);
+        for (int r = 0; r < FONT_H; r++)    /* the 31 column pixels */
+            CHG((u32)(r * FONT_W + 236));
+#undef CHG
         fpos++;                             /* move font[1] -> font[0] */
         for (int r = 0; r < FONT_H; r++)
             font[r * FONT_W + 236] = fbuf[r * FBUF_W + scp];
@@ -241,7 +262,6 @@ void mntscrl_init(void)
     ent = take(&w, n * 4);
     for (int k = 0; k < 3; k++)
         off[k] = take(&w, (NFP + 1) * 2);
-    chg = take(&w, (NFP + FONT_H) * 2);
     wlog = (u16 *)w;
     u8 *wend = (u8 *)part_work + PART_WORK_BYTES;
     if (w + 2048 > wend)                    /* too small: stop */
@@ -259,8 +279,13 @@ void mntscrl_init(void)
             }
         }
         off[k][NFP] = (u16)e;
+        for (u32 i = 0; i < NW; i++)
+            has[k][i] = 0;
+        for (u32 f = 0; f < NFP; f++)
+            if (off[k][f + 1] > off[k][f])
+                has[k][f >> 5] |= 0x80000000u >> (f & 31);
     }
-    n_chg = 0; n_log = 0; log_full = 0; ran = 0;
+    n_log = 0; log_full = 0; ran = 0;
     for (int i = 0; i < FBUF_W * FONT_H; i++) {              /* :112-119 */
         u8 v = o2[i];
         fbuf[i] = v ? (u8)(v + 128) : 0;
