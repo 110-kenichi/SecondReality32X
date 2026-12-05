@@ -148,6 +148,14 @@ def inc_words(name, src, count):
     return struct.pack('>%dh' % count, *words), 0, None
 
 
+def le_words(name, src, count):
+    """A DOS file of little-endian 16-bit words as big-endian s16."""
+    data = open(os.path.join(ROOT, src), 'rb').read()
+    assert len(data) == 2 * count, (name, len(data))
+    print(f'{name}: {count} words')
+    return struct.pack('>%dh' % count, *struct.unpack('<%dh' % count, data)), 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
@@ -164,6 +172,12 @@ entries = [
     convert_music('music1', 'assets/music/MUSIC1.S3M', None),
     # 6 sh/part_minvball.c: reference/SecondReality/DOTS/SIN1024.INC
     inc_words('dotsin', 'assets/dots/SIN1024.INC', 1024),
+    # 7, 8 sh/part_tunneli.c: reference/SecondReality/TUNNELI/TUNNEL.DAT
+    # (pcalc[138][64] of x, y words, TUN10.PAS:18,104) and SINIT.DAT (sinit
+    # 4097 + cosit 2049 words, SINGEN.PAS; TUN10.PAS:102-103), little-endian
+    # words from DOS turned into big-endian s16 for the SH2
+    le_words('tunnel', 'assets/tunneli/TUNNEL.DAT', 138 * 64 * 2),
+    le_words('sinit', 'assets/tunneli/SINIT.DAT', 4097 + 2049),
 ]
 
 head = 8 + 12 * len(entries)

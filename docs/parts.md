@@ -16,7 +16,7 @@ MUSIC1 をオーダー 0 から、U2.ASM:806-821) を作ってから。
 | 3 | ENDSCRL | 縦スクロール。**済み** (`sh/part_endscrl.c`)。縦横とも 2x2 の平均 (フィルタ縮小、2026-12-05 コーディネーター経由の指示)。`-DSTART_PART=17` |
 | 4 | (曲切り替え) | MUSIC1 を ROM へ、マスター → 68000 の曲指定。**済み** (docs/sound.md) |
 | 5 | MINVBALL | 512 ドット。**済み** (`sh/part_minvball.c`、`-DSTART_PART=11`)。床は VDP フィル、ドットはバイト書き込み (疎なので 32bit 詰めは不要)。ares の計測 (`-DPART_PROF`): 計算 約 1900、床 約 1640、ドット 約 3290 FRT カウント (1 VBlank = 12000) |
-| 6 | TUNNELI | ドット + 表 |
+| 6 | TUNNELI | ドット + 表。**済み** (`sh/part_tunneli.c`、`-DSTART_PART=5`)。毎フレーム VDP フィルで消して描き直し。パート間の読み込み時間は原作ソースに無いので入れていない |
 | 7 | RAYSCRL / MNTSCRL | オフセットリストで背景を書き換えるだけ。データ再利用可 |
 | 8 | PAM | FLI デコード (ROM 335 KB) |
 | 9 | ALKU | 400 ライン、テキストのフェード + 横スクロール |
