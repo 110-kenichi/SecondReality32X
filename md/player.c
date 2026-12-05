@@ -735,6 +735,13 @@ void zcarrystate(int order) {
             if (brk) break;
         }
     }
+    /* played through, the song reaches `order` by skipping the 0xFE before
+     * it, which sets np_zplus bit 1 (advance_order); zplaysong starts at
+     * the order itself and does not. Parts wait for dis_musplus() >= 0
+     * (e.g. FOREST/READ2.PAS:153-159, MNTSCRL from MUSIC1 order 42 after the
+     * 0xFE at 41), which needs it. */
+    if (order > 0 && order < mh->num_orders && orders[order - 1] == 0xFE)
+        np_zplus |= 2;
 }
 
 int zgotosong(int order, int r) {

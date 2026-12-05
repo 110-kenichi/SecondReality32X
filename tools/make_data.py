@@ -148,6 +148,22 @@ def inc_words(name, src, count):
     return struct.pack('>%dh' % count, *words), 0, None
 
 
+def clx_part(name, src, pal_at, pix_at, pal_len, pix_len):
+    """Parts of a .CLX / .SCI picture (READ2.PAS:110-121: palette at +10,
+    pixels at +778): the palette (if pal_at) then the pixels, so the pixels
+    start 4-byte aligned for 32-bit reads (768 + entry start)."""
+    data = open(os.path.join(ROOT, src), 'rb').read()
+    out = b''
+    if pix_at is None:
+        pix_at, pal_len = pal_at, 0
+    else:
+        out = data[pal_at:pal_at + pal_len]
+    out += data[pix_at:pix_at + pix_len]
+    assert len(out) == pal_len + pix_len, (name, len(out))
+    print(f'{name}: {len(out)} bytes')
+    return out, 0, None
+
+
 def le_words(name, src, count):
     """A DOS file of little-endian 16-bit words as big-endian s16."""
     data = open(os.path.join(ROOT, src), 'rb').read()
@@ -178,6 +194,14 @@ entries = [
     # words from DOS turned into big-endian s16 for the SH2
     le_words('tunnel', 'assets/tunneli/TUNNEL.DAT', 138 * 64 * 2),
     le_words('sinit', 'assets/tunneli/SINIT.DAT', 4097 + 2049),
+    # 9..13 sh/part_mntscrl.c: reference/SecondReality/FOREST (READ2.PAS =
+    # MNTSCRL.EXE, MAKEOB.BAT); the same bytes as the C++ version's
+    # Parts/FOREST/Forest_Data.cpp (checked 2026-12-05)
+    clx_part('hillback', 'assets/forest/HILLBACK.CLX', 10, 778, 768, 64000),
+    clx_part('o2', 'assets/forest/O2.SCI', 778, None, None, 31 * 640),
+    le_words('posi1', 'assets/forest/POS1.DAT', 25088 // 2),
+    le_words('posi2', 'assets/forest/POS2.DAT', 25064 // 2),
+    le_words('posi3', 'assets/forest/POS3.DAT', 25114 // 2),
 ]
 
 head = 8 + 12 * len(entries)
