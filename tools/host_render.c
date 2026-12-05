@@ -2,7 +2,7 @@
  * PC reference render of the sound path, for checking the console output.
  *
  *   cc -O2 -Imd -Icommon tools/host_render.c -o build/host_render
- *   build/host_render build/data.bin seconds out.wav
+ *   build/host_render build/data.bin seconds out.wav [start order]
  *
  * Runs the real 68000 player and packet code (md/player.c, md/sound.c, built
  * for the PC) and feeds the packets to a mixer written the same way as
@@ -178,7 +178,7 @@ int main(int argc, char **argv)
         return 1;
     }
     sound_wait_ready();
-    zplaysong(0);
+    zplaysong(argc > 4 ? atoi(argv[4]) : 0);   /* optional start order */
     sound_start_song(rom_ofs, pan);
 
     uint32_t total = (uint32_t)(atof(argv[2]) * PWM_CLOCK / PWM_PERIOD);

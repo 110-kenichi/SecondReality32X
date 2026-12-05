@@ -9,6 +9,7 @@ u32 rom offset, u32 size, u8 pan mask, 3 pad bytes; then the files.
 MUSIC0
 - source: assets/music/MUSIC0.S3M = reference/SecondReality/MAIN/MUSIC0.S3M
   (the module of the original demo, order list with its 0xFE / 0xFF entries)
+- pattern data descrambled first (decode_patterns)
 - initial tempo patched to 120 as the original does after loading:
   MAIN/STARTMUS.C:257  module[50]=0x78;  (S3M header byte 0x32 = initial tempo)
 - converted with tools/s3m_convert.py (copied from SecondReality-A1200)
@@ -33,9 +34,31 @@ out_path, work = sys.argv[1], sys.argv[2]
 os.makedirs(work, exist_ok=True)
 
 
+def decode_patterns(s3m):
+    """The original's pattern data is scrambled: byte i of each packed
+    pattern (i counted from the pattern's length word, i >= 2) is stored
+    XOR ((i << 2) ^ i) & 0xFF. STMIK descrambles it when loading
+    (SecondReality-A1200 docs/ROADMAP.md 10.1: "(si<<2)^si"). Checked
+    2026-12-05: after this, MUSIC0.S3M and MUSIC1.S3M equal the standard
+    versions (A1200 assets/music/MUSIC0_std.s3m, MUSIC1_std.s3m) byte for
+    byte except the order list (the original's, with 0xFE / 0xFF, kept).
+    Before this fix the packed rows were read scrambled: wrong notes,
+    instruments and commands."""
+    ordn, insn, patn = struct.unpack_from('<HHH', s3m, 0x20)
+    pp = struct.unpack_from('<%dH' % patn, s3m, 0x60 + ordn + 2 * insn)
+    for p in pp:
+        if not p:
+            continue
+        o = p * 16
+        ln = struct.unpack_from('<H', s3m, o)[0]
+        for i in range(2, ln):
+            s3m[o + i] ^= ((i << 2) ^ i) & 0xFF
+
+
 def convert_music(name, src, tempo_patch):
     s3m = bytearray(open(os.path.join(ROOT, src), 'rb').read())
     assert s3m[0x2C:0x30] == b'SCRM', src
+    decode_patterns(s3m)
     if tempo_patch is not None:
         s3m[0x32] = tempo_patch
     tmp = os.path.join(work, name + '.s3m')
