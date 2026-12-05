@@ -33,12 +33,21 @@
  * The C++ version waits while getPlusFlags() <= 0 (C++:83), the original
  * while < 0 (dx, DIS/DISC.ASM:102-112); the original is followed.
  *
- * Speed and screen as MNTSCRL (sh/part_mntscrl.c, 2026-12-05): init()
+ * Speed and screen as MNTSCRL (sh/part_mntscrl.c, 2026-12-05; MNTSCRL
+ * runs every frame on hardware with this, "スクロールはなめらか"): init()
  * turns WAT1..3 into SDRAM tables (part_work), one word per write: offset |
  * background << 16 | text step << 24; at most MAX_SCR scr calls a frame.
- * The other buffer gets the last frame's scr calls again after the flip
- * (same tables, the fbuf each call used: fbuf only changes after scr(2),
- * so the old fbuf is kept for a call made before that change).
+ * The three lists are disjoint and no offset appears twice (checked
+ * 2026-12-05: 6176 + 6145 + 8537 = 20858 different offsets), so val[]
+ * keeps, per entry, the value the original's page shows there. scr writes
+ * only entries whose value changes and logs their numbers; after the flip
+ * the other buffer gets the logged entries. If the log is full, the other
+ * buffer gets every entry of the lists that frame used (slow, but the
+ * same picture). fbuf moves by a pointer (fwin + fpos) instead of a copy.
+ * Amiga port (src/m2/parts/water.c:50-118): it draws into fast RAM and
+ * copies only the 32-pixel columns with list points to the planar screen;
+ * the 32X frame buffer is chunky, so writing only the changed pixels
+ * directly is less (as MNTSCRL, sh/part_mntscrl.c).
  */
 #include "demo.h"
 #include "video.h"
@@ -58,16 +67,27 @@
 #define SKIP          0xFFFFu
 
 static const u8 *bg, *mpal, *mfont;
-static u8 fbuf[FB_W * FB_H + 1], fbuf_old[FB_W * FB_H + 1];
+/* fbuf = fwin + fpos; the move one byte left (:183) is fpos + 1. The byte
+ * after fbuf (read by the original's move, then overwritten by x = 33 of
+ * :184) is not used. When fpos reaches FWIN_SLIDE, fbuf is copied back to
+ * the start (at the start of a frame, see rayscrl_frame). */
+#define FB_N        (FB_W * FB_H + 1)
+#define FWIN_SLIDE  2048
+static u8 fwin[FB_N + FWIN_SLIDE + MAX_SCR];
+static u32 fpos;
+#define fbuf        (fwin + fpos)
 static u8 pal[769], tmppal[769];
 static u16 scp, sss, y, fp;
 static u32 co;
 static int phase, fadeout, quit, armed, flip_pending;
 static u32 *list[3], n_ent[3];
-/* scr calls of the last frame, for the other buffer: list number, and
- * whether the fbuf it used has since changed (then fbuf_old) */
-static u8 done_k[MAX_SCR], done_old[MAX_SCR];
-static int n_done;
+static u8 *val;                 /* per entry (all lists), see above */
+static u16 *wlog;               /* entry numbers written this frame */
+static u32 n_log, log_max;
+static u8 log_full;             /* bits: lists to copy whole (log full) */
+#ifdef PART_PROF
+static u32 n_log_last;
+#endif
 
 static u32 *make_list(const u16 *p, u32 *out)
 {
@@ -87,41 +107,38 @@ static u32 *make_list(const u16 *p, u32 *out)
     return o;
 }
 
-static void putrouts1(int k, const u8 *fb_src)   /* ROUTINES.ASM:202-230 */
+static void scr(void)                       /* ROUTINES.ASM:202-230 */
 {
     volatile u8 *fb = IMG_LINE(0);
-    const u32 *e = list[k], *end = e + n_ent[k];
-    const u8 *f = fb_src;
-    for (; e < end; e++) {
+    const u32 *e = list[sss], *end = e + n_ent[sss];
+    u8 *vl = val + (u32)(e - list[0]);
+    u16 *lg = wlog + n_log, *lend = wlog + log_max;
+    const u8 *f = fbuf;
+    for (; e < end; e++, vl++) {
         u32 v = *e;
         f += v >> 24;
-        u32 di = v & 0xFFFF;
-        if (di == SKIP)
-            continue;
         u8 c = *f;
-        fb[di] = c ? c : (u8)(v >> 16);
+        if (!c)
+            c = (u8)(v >> 16);              /* 0: the background */
+        if (c != *vl) {
+            u32 di = v & 0xFFFF;
+            if (di == SKIP)                 /* only moves f (val[] stays) */
+                continue;
+            *vl = c;
+            fb[di] = c;
+            if (lg < lend)
+                *lg++ = (u16)(vl - val);
+            else
+                log_full |= (u8)(1 << sss);
+        }
     }
+    n_log = (u32)(lg - wlog);
 }
 
-static void scr(void)
-{
-    putrouts1(sss, fbuf);
-    if (n_done < MAX_SCR) {
-        done_k[n_done] = (u8)sss;
-        done_old[n_done] = 0;
-        n_done++;
-    }
-}
-
-/* fbuf changes (:183-185): calls so far this frame used the old fbuf */
+/* :183-185 */
 static void move_text(void)
 {
-    for (int i = 0; i <= FB_W * FB_H; i++)
-        fbuf_old[i] = fbuf[i];
-    for (int i = 0; i < n_done; i++)
-        done_old[i] = 1;
-    for (int i = 0; i < FB_W * FB_H; i++)            /* move(fbuf[1],fbuf,..) */
-        fbuf[i] = fbuf[i + 1];
+    fpos++;                                         /* move(fbuf[1],fbuf,..) */
     for (int x = 0; x < FB_H; x++)
         fbuf[FB_W + x * FB_W] = mfont[x * FONT_W + scp];
     if (scp < 390)
@@ -153,10 +170,21 @@ void rayscrl_init(void)
         w = make_list((const u16 *)demo_data(DATA_WAT1 + k, 0), w);
         n_ent[k] = (u32)(w - list[k]);
     }
-    if ((u32)(w - part_work) > PART_WORK_BYTES / 4)   /* too big: stop */
+    u32 n = (u32)(w - part_work);           /* entries of all lists */
+    val = (u8 *)w;
+    wlog = (u16 *)(((u32)(val + n) + 1) & ~1u);
+    u8 *wend = (u8 *)part_work + PART_WORK_BYTES;
+    if ((u8 *)wlog + 1024 > wend)           /* too small: stop */
         for (;;) video_set_border(255);
-    for (int i = 0; i <= FB_W * FB_H; i++)
-        fbuf[i] = 0;
+    log_max = (u32)(wend - (u8 *)wlog) / 2;
+    for (u32 i = 0; i < n; i++) {           /* both buffers: the background */
+        u32 di = part_work[i] & 0xFFFF;
+        val[i] = di == SKIP ? 0 : bg[di];
+    }
+    n_log = 0; log_full = 0;
+    fpos = 0;
+    for (u32 i = 0; i < sizeof fwin; i++)
+        fwin[i] = 0;
     for (int i = 0; i < 768; i++) {
         demo_dac[i] = 0;
         tmppal[i] = mpal[i];                         /* :115-116 */
@@ -171,7 +199,6 @@ void rayscrl_init(void)
     }
     phase = 0; y = 0; sss = 0; scp = 0; fp = 0;
     fadeout = quit = armed = flip_pending = 0;
-    n_done = 0;
 }
 
 static int step(void)
@@ -220,15 +247,45 @@ static int step(void)
 int rayscrl_frame(u32 steps70)
 {
 #ifdef PART_PROF
-    u16 t0 = frt_read();
+    u16 t0 = frt_read(), tw = t0;
 #endif
     if (flip_pending) {
         video_flip_wait();
         flip_pending = 0;
-        /* the other buffer missed the last frame's scr calls */
-        for (int i = 0; i < n_done; i++)
-            putrouts1(done_k[i], done_old[i] ? fbuf_old : fbuf);
-        n_done = 0;
+#ifdef PART_PROF
+        tw = frt_read();
+#endif
+        /* the other buffer is now the back buffer: it lacks the entries
+         * the last frame changed; after this it equals val[] */
+        volatile u8 *fb = IMG_LINE(0);
+        const u32 *all = list[0];
+        for (u32 i = 0; i < n_log; i++) {
+            u32 k = wlog[i];
+            fb[all[k] & 0xFFFF] = val[k];
+        }
+        for (int k = 0; k < 3; k++) {       /* log was full: whole lists */
+            if (!(log_full & (1 << k)))
+                continue;
+            const u32 *e = list[k];
+            const u8 *vl = val + (u32)(e - all);
+            for (u32 i = 0; i < n_ent[k]; i++) {
+                u32 di = e[i] & 0xFFFF;
+                if (di != SKIP)
+                    fb[di] = vl[i];
+            }
+        }
+    }
+#ifdef PART_PROF
+    n_log_last = n_log;
+#endif
+    n_log = 0; log_full = 0;
+    if (fpos >= FWIN_SLIDE) {               /* fbuf back to the start */
+        u8 *d = fwin;
+        for (u32 k = 0; k < FB_N; k++)
+            d[k] = d[fpos + k];
+        for (u32 k = FB_N; k < sizeof fwin; k++)
+            d[k] = 0;
+        fpos = 0;
     }
 #ifdef PART_PROF
     u16 t1 = frt_read();
@@ -239,13 +296,14 @@ int rayscrl_frame(u32 steps70)
     for (u32 s = 0; s < steps70 && !done; s++)
         done = step();
 #ifdef PART_PROF
-    /* FRT counts (12000 = 1 VBlank): R the other buffer's copy (with the
-     * flip wait), S the steps, X worst S */
+    /* FRT counts (12000 = 1 VBlank): W the flip wait, R the other buffer's
+     * changes, S the steps, X worst S; C pixels changed the last frame */
     static u16 smax;
     u16 t2 = frt_read();
     if ((u16)(t2 - t1) > smax) smax = (u16)(t2 - t1);
     char buf[40], *q = buf;
-    q = text_str(q, "R"); q = text_udec(q, (u16)(t1 - t0), 5);
+    q = text_str(q, "W"); q = text_udec(q, (u16)(tw - t0), 5);
+    q = text_str(q, " R"); q = text_udec(q, (u16)(t1 - tw), 5);
     q = text_str(q, " S"); q = text_udec(q, (u16)(t2 - t1), 5);
     q = text_str(q, " X"); q = text_udec(q, smax, 5);
     text_draw(4, 2, buf);
@@ -257,6 +315,9 @@ int rayscrl_frame(u32 steps70)
     q = text_str(q, " M"); q = text_udec(q, (u32)(demo_musplus() + 32), 2);
     q = text_str(q, " F"); q = text_udec(q, fp, 2);
     text_draw(4, 12, buf);
+    q = buf;
+    q = text_str(q, "C"); q = text_udec(q, n_log_last, 5);
+    text_draw(4, 22, buf);
 #endif
     demo_dac_upload();
 #ifdef PART_PROF

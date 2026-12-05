@@ -333,36 +333,6 @@ int mntscrl_frame(u32 steps70)
     q = text_str(q, " T"); q = text_udec(q, t_scr, 5);
     q = text_str(q, " K"); q = text_udec(q, n_scr_chg, 5);
     text_draw(4, 12, buf);
-    /* where the scr time goes (measurement build only, after the steps):
-     * A read list 0's entries (u32, SDRAM, in order), B A + the font byte
-     * and val[] byte of each entry (scr without the writes), V the same
-     * entries read through the cache-through alias (0x2xxxxxxx) */
-    {
-        static volatile u32 sink;
-        const u32 *e = list[0], *end = e + n_ent[0];
-        u32 sum = 0;
-        u16 a0 = frt_read();
-        for (const u32 *p = e; p < end; p++)
-            sum += *p;
-        u16 a1 = frt_read();
-        const u8 *f = font, *vl = val;
-        u32 diff = 0;
-        for (const u32 *p = e; p < end; p++, vl++) {
-            u32 v = *p;
-            f += v >> 24;
-            diff += (u8)((v >> 16) + *f) != *vl;
-        }
-        u16 a2 = frt_read();
-        for (const volatile u32 *p = CACHE_THROUGH(e); p < (const u32 *)CACHE_THROUGH(end); p++)
-            sum += *p;
-        u16 a3 = frt_read();
-        sink = sum + diff;
-        q = buf;
-        q = text_str(q, "A"); q = text_udec(q, (u16)(a1 - a0), 5);
-        q = text_str(q, " B"); q = text_udec(q, (u16)(a2 - a1), 5);
-        q = text_str(q, " V"); q = text_udec(q, (u16)(a3 - a2), 5);
-        text_draw(4, 22, buf);
-    }
 #endif
     demo_dac_upload();
 #ifdef PART_PROF
