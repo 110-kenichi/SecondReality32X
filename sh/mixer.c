@@ -285,8 +285,7 @@ void mixer_cmd_irq(void)
  * at the steps in bench_step (1, 2, 4 and 10 bytes per sample; 10 is about
  * the largest step MUSIC0 uses: 0xA2644 at order 72 row 0, from
  * tools/host_render.c). The cache is purged before each run, as after the
- * slave has been drawing. ct_step = the smallest step at which the
- * cache-through read was faster. Shown on the measurement screen. */
+ * slave has been drawing. Shown on the measurement screen. */
 #define SH2_CCR (*(volatile u8 *)0xFFFFFE92)   /* sh/start.s CacheControl */
 static const u32 bench_step[BENCH_STEPS] = { 0x10000, 0x20000, 0x40000, 0xA0000 };
 
@@ -312,12 +311,25 @@ static void rom_bench(void)
         sh->s_bench_cached[i] = t[0];
         sh->s_bench_through[i] = t[1];
     }
+    /* The cached time grows with the step, the cache-through time does not.
+     * ct_step = where the two cross, linear between the two bench steps
+     * around the crossing (2026-12-05 hardware: 670 / 677 at step 4,
+     * 1058 / 671 at step 10 -> 4.1; step 8, used at order 77 row 1, was
+     * then still read cached). */
     ct_step = ~0u;
-    for (u32 i = 0; i < BENCH_STEPS; i++)
-        if (sh->s_bench_through[i] < sh->s_bench_cached[i]) {
-            ct_step = bench_step[i];
-            break;
+    for (u32 i = 0; i < BENCH_STEPS; i++) {
+        s32 d1 = (s32)sh->s_bench_through[i] - (s32)sh->s_bench_cached[i];
+        if (d1 >= 0)
+            continue;
+        if (i == 0) {
+            ct_step = bench_step[0];
+        } else {
+            s32 d0 = (s32)sh->s_bench_through[i - 1] - (s32)sh->s_bench_cached[i - 1];
+            u32 span = bench_step[i] - bench_step[i - 1];
+            ct_step = bench_step[i - 1] + (u32)((span >> 8) * (u32)d0 / (u32)(d0 - d1)) * 256u;
         }
+        break;
+    }
     sh->s_ct_step = ct_step;
 }
 
@@ -326,10 +338,13 @@ void mixer_init(void)
     /* DMA channel 1 and its interrupt (d32xr marssound.c:1462-1467,
      * marsnew.c:350-354: VCR1 = 66 is the vector of the "level 4 & 5"
      * slot, IPRA DMAC priority 4) */
+    MARS_COMM(COMM_OFS_CONSUMED) = SLAVE_STAGE_INIT;
+    (void)SH2_DMA_CHCR1;        /* stop channel 1 first; TE clears when 0 is */
+    SH2_DMA_CHCR1 = 0;          /* written after reading 1 (marshw.c:1130) */
+    (void)SH2_DMA_DMAOR;        /* AE / NMIF the same way */
     SH2_DMA_SAR1 = 0;
     SH2_DMA_DAR1 = MARS_PWM_STEREO_ADDR;
     SH2_DMA_TCR1 = 0;
-    SH2_DMA_CHCR1 = 0;
     SH2_DMA_DRCR1 = 0;
     SH2_DMA_DMAOR = 1;
     SH2_DMA_VCR1 = 66;
@@ -337,6 +352,7 @@ void mixer_init(void)
 
     rom_bench();
 
+    MARS_COMM(COMM_OFS_CONSUMED) = SLAVE_STAGE_PWM;
     /* PWM (d32xr marshw.c:318-345 Mars_InitPWM) */
     MARS_PWM_MONO = 1;
     MARS_PWM_MONO = 1;
@@ -352,6 +368,7 @@ void mixer_init(void)
         }
     }
 
+    MARS_COMM(COMM_OFS_CONSUMED) = SLAVE_STAGE_DMA;
     for (u32 b = 0; b < NBUF; b++)
         mix_buffer(b);                      /* silence until the first song */
     playing_buf = 0;

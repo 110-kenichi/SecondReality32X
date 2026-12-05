@@ -37,6 +37,19 @@ static void sh2_reset_check(void)
 #define SH2_RESET_CHECK() sh2_reset_check()
 #endif
 
+/* MD backdrop while waiting for the slave (stage in COMM12, sound_ipc.h):
+ * yellow = not in mixer_init yet, white = DMA set-up / ROM bench,
+ * orange = PWM ramp, grey = first buffers. */
+#ifndef SLAVE_STAGE_SHOW
+static void slave_stage_show(u16 stage)
+{
+    static const u16 col[4] = { 0x00EE, 0x0EEE, 0x006E, 0x0888 };
+    *(volatile u32 *)VDP_CTRL_PORT = CRAM_ADDR_CMD;
+    *(volatile u16 *)VDP_DATA_PORT = col[stage & 3];
+}
+#define SLAVE_STAGE_SHOW(s) slave_stage_show(s)
+#endif
+
 static u8 seq;              /* header seq of the last packet sent */
 static u16 produced;        /* ticks sent */
 static u32 tick_acc;        /* 0 .. TICK_UNIT-1, see common/sound_ipc.h */
@@ -62,8 +75,10 @@ static void send(u8 type, u8 voice, u16 w0, u16 w1, u16 w2, u16 w3)
 
 void sound_wait_ready(void)
 {
-    while ((COMM(COMM_OFS_ACK) & SND_READY_MASK) != SND_READY)
+    while ((COMM(COMM_OFS_ACK) & SND_READY_MASK) != SND_READY) {
         SH2_RESET_CHECK();
+        SLAVE_STAGE_SHOW(COMM(COMM_OFS_CONSUMED));
+    }
     seq = (u8)COMM(COMM_OFS_ACK);
     produced = COMM(COMM_OFS_CONSUMED);
 }

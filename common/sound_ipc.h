@@ -66,6 +66,14 @@
 #define COMM_OFS_CONSUMED   0x0C
 #define COMM_OFS_ACK        0x0E
 
+/* Until the slave is ready (COMM14 = SND_READY) it shows how far its
+ * start-up got in COMM12; the 68000 shows it as the MD backdrop colour
+ * while it waits (md/main.c, AGENTS.md). 0 = the slave has not reached
+ * sh/mixer.c mixer_init (the 68000 clears COMM12 at start-up). */
+#define SLAVE_STAGE_INIT    1   /* mixer_init: DMA set-up, ROM bench */
+#define SLAVE_STAGE_PWM     2   /* PWM set-up and the 2 s ramp */
+#define SLAVE_STAGE_DMA     3   /* first buffers, DMA start */
+
 #define SND_READY_MASK  0xFF00
 #define SND_READY       0xA500
 

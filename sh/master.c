@@ -213,8 +213,14 @@ static void draw_stats(const split_params *p, u32 m_ticks, u32 s_ticks,
         q = text_str(q, " ");
         q = text_udec(q, sh->s_bench_through[i], 4);
     }
-    q = text_str(q, " X");
-    q = text_udec(q, sh->s_ct_step == ~0u ? 0 : sh->s_ct_step >> 16, 0);
+    q = text_str(q, " X");                  /* bytes per sample, 1 decimal */
+    if (sh->s_ct_step == ~0u) {
+        q = text_str(q, "0");
+    } else {
+        q = text_udec(q, sh->s_ct_step >> 16, 0);
+        q = text_str(q, ".");
+        q = text_udec(q, ((sh->s_ct_step & 0xFFFF) * 10) >> 16, 0);
+    }
     text_draw(4, 2 + 8 * TEXT_CH, buf);
 
     if (p->kind == TP_DMACOPY || p->kind == TP_DMAFILL) {

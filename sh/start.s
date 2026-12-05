@@ -807,6 +807,18 @@ main_reset:
 
 slav_reset:
 ! do any slave SH2 specific reset code here
+! VRES does not reset the SH2's DMAC: the mixer's channel 1 may still be
+! running, or have ended with TE = 1 and its interrupt pending. Stop it
+! before interrupts are allowed again in scont (TE clears when 0 is written
+! after reading 1, d32xr marshw.c:1130; DMAOR AE/NMIF the same way).
+		mov.l   sr_chcr1,r1
+		mov.l   @r1,r0
+		mov     #0,r0
+		mov.l   r0,@r1
+		mov.l   sr_dmaor,r1
+		mov.l   @r1,r0
+		mov     #0,r0
+		mov.l   r0,@r1
 
 		mov.l   slav_st,r0
 		mov.l   slav_ok,r1
@@ -839,6 +851,10 @@ rom_start:
 sdram_start:
 		.long   0x26000000
 
+sr_chcr1:
+		.long   0xFFFFFF9C
+sr_dmaor:
+		.long   0xFFFFFFB0
 slav_st:
 		.long   0x20004024
 slav_ok:
