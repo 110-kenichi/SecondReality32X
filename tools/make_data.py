@@ -85,6 +85,7 @@ def convert_picture_400(name, src):
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
+    convert_picture_400('endpic', 'assets/images/END_PIC.UH'),  # 2 sh/part_endlogo.c (END/PIC.UH)
 ]
 
 head = 8 + 12 * len(entries)

@@ -33,7 +33,17 @@ int demo_mus_reached(u32 order, u32 row);
 extern u8 demo_dac[768];
 void demo_dac_upload(void);
 
+/* DIS dis_musplus() (distance to the music's next "plus" mark, -32..31)
+ * and its "reached or passed" wait; *armed = 0 when the part starts */
+int demo_musplus(void);
+int demo_musplus_reached(int *armed, int lo);
+
+/* 320x200 8bpp picture (tools/make_data.py) into the back buffer */
+void demo_draw_picture(const u8 *pixels);
+
 void beglogo_init(void);
 int beglogo_frame(u32 steps70);
+void endlogo_init(void);
+int endlogo_frame(u32 steps70);
 
 #endif

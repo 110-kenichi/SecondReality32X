@@ -23,7 +23,15 @@ enum {
     PART_COUNT
 };
 
-/* First part to run (make DEFS="-DSTART_PART=n"). Only BEGLOGO is ported. */
+/* Order in which the parts run (U2.ASM:789-911, normal run; the hidden
+ * DDSTARS, :893-901, only when chosen, so it is not in the list). */
+#define PART_RUN_ORDER_INIT { \
+    PART_ALKU, PART_U2A, PART_PAM, PART_BEGLOGO, PART_GLENZ, PART_TUNNELI, \
+    PART_TECHNO, PART_PANIC, PART_MNTSCRL, PART_LNSZOOM, PART_PLZPART, \
+    PART_MINVBALL, PART_RAYSCRL, PART_3DSINFLD, PART_JPLOGO, PART_U2E, \
+    PART_ENDLOGO, PART_CRED, PART_ENDSCRL }
+
+/* First part to run (make DEFS="-DSTART_PART=n"). Ported: BEGLOGO, ENDLOGO (16). */
 #ifndef START_PART
 #define START_PART PART_BEGLOGO
 #endif

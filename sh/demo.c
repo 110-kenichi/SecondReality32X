@@ -18,7 +18,9 @@ int test_main(void);
 
 static const part_def parts[PART_COUNT] = {
     [PART_BEGLOGO] = { "BEGLOGO", beglogo_init, beglogo_frame },
+    [PART_ENDLOGO] = { "ENDLOGO", endlogo_init, endlogo_frame },
 };
+static const u8 run_order[] = PART_RUN_ORDER_INIT;
 
 u8 demo_dac[768];
 
@@ -43,6 +45,49 @@ int demo_mus_reached(u32 order, u32 row)
     return demo_mus_pos() >= (order << 8 | row);
 }
 
+/* DIS dis_musplus(): DIS/DISINT.ASM:242-282 muscode_6 (INDEMO), from
+ * np_zplus and np_row (md/player.c; heard position, sh/mixer.c s_ord_row
+ * = ord << 16 | row << 8 | zplus) */
+int demo_musplus(void)
+{
+    u32 p = SHARED->s_ord_row;
+    int bx = (p >> 8) & 0xFF, zplus = p & 0xFF, dx = -32;
+    if (zplus == 0)
+        return -32;                          /* je @@1a */
+    if (zplus == 1 || (zplus != 2 && bx > 32)) {
+        dx = bx - 64;                        /* @@1b */
+        return dx < -32 ? -32 : dx;
+    }
+    dx = bx;                                 /* @@1e */
+    return dx < 32 ? dx : -32;
+}
+
+/* "reached or passed" (AGENTS.md), as the A1200 port's dis_mus_reached:
+ * once a value <= lo has been seen, any later value > lo counts, also
+ * after the window; a value in (lo, 0) counts at once */
+int demo_musplus_reached(int *armed, int lo)
+{
+    int a = demo_musplus();
+    if (a <= lo) {
+        *armed = 1;
+        return 0;
+    }
+    if (a < 0)
+        return 1;
+    return *armed;
+}
+
+void demo_draw_picture(const u8 *pixels)
+{
+    /* 32-bit reads from ROM, 32-bit writes to the frame buffer (AGENTS.md) */
+    const u32 *src = (const u32 *)pixels;
+    for (int y = 0; y < IMG_H; y++) {
+        volatile u32 *d = (volatile u32 *)IMG_LINE(y);
+        for (int i = 0; i < IMG_W / 4; i++)
+            d[i] = *src++;
+    }
+}
+
 void demo_dac_upload(void)
 {
     static u16 pal[256];
@@ -62,8 +107,11 @@ int m_main(void)
     video_init();
     MARS_INTMASK_LO = MARS_INT_V;   /* master VBlank interrupt (sh/vbl.h) */
 
-    for (u32 n = START_PART; n < PART_COUNT && parts[n].init; n++) {
-        const part_def *p = &parts[n];
+    u32 i = 0;                  /* START_PART's place in the run order */
+    while (i < sizeof run_order && run_order[i] != START_PART)
+        i++;
+    for (; i < sizeof run_order && parts[run_order[i]].init; i++) {
+        const part_def *p = &parts[run_order[i]];
         p->init();
         u32 last = g_vbl.count, acc = 0;
         for (;;) {

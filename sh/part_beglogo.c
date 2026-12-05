@@ -40,17 +40,6 @@ static u32 f70;              /* 70 Hz frames since the part started */
 static u32 fade_e;           /* dis_waitb() calls since the picture was drawn */
 static int phase;            /* 0 white, 1 fade, 2 done */
 
-static void draw_picture(void)
-{
-    /* 32-bit reads from ROM, 32-bit writes to the frame buffer (AGENTS.md) */
-    const u32 *src = (const u32 *)pic_pixels;
-    for (int y = 0; y < IMG_H; y++) {
-        volatile u32 *d = (volatile u32 *)IMG_LINE(y);
-        for (int i = 0; i < IMG_W / 4; i++)
-            d[i] = *src++;
-    }
-}
-
 void beglogo_init(void)
 {
     const u8 *d = demo_data(DATA_BEGPIC, 0);
@@ -80,7 +69,7 @@ int beglogo_frame(u32 steps70)
         demo_dac[765] = demo_dac[766] = demo_dac[767] = 0;
         demo_dac_upload();
         for (int k = 0; k < 2; k++) {
-            draw_picture();
+            demo_draw_picture(pic_pixels);
             video_flip();
         }
         phase = 1;

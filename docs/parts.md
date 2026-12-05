@@ -12,7 +12,7 @@ MUSIC1 をオーダー 0 から、U2.ASM:806-821) を作ってから。
 | 順 | パート | 理由 |
 |---|---|---|
 | 1 | BEGLOGO | 静止画 + パレットフェード。**済み** (`sh/part_beglogo.c`) |
-| 2 | ENDLOGO | 静止画のフラッシュ / フェード。BEGLOGO の道具 (.UP 読み込み、400→200、DAC) がそのまま使える |
+| 2 | ENDLOGO | 静止画のフラッシュ / フェード + 音楽マーカー待ち。**済み** (`sh/part_endlogo.c`、`make DEFS=-DSTART_PART=16` で単体確認) |
 | 3 | ENDSCRL | 縦スクロール。640x400x16 → 320 幅への方法を決める必要あり (要相談) |
 | 4 | (曲切り替え) | MUSIC1 を ROM へ、マスター → 68000 の曲指定 |
 | 5 | MINVBALL | 512 ドット。ピクセル系の最初 (4 ピクセル 32bit 詰めの土台) |
@@ -81,7 +81,9 @@ CREDITS などは最終版と違う。違いがある所は C++ 版 (`XorJS/Seco
 - `sh/demo.c`: マスター SH2 のパート進行。VBlank ごとに 70Hz のステップ数
   (`acc += VBlank数 × 7; steps = acc / 6`、70/60 = 7/6) を `frame(steps)` に渡す。
   `frame` が 1 を返したら次のパート。未移植のパートで止まる (画面はそのまま、音楽は続く)。
-- `demo_mus_reached(order,row)`: 音楽位置の待ちは「到達または通過」。
+- 実行順は `PART_RUN_ORDER_INIT` (U2.ASM:789-911。…JPLOGO, U2E, ENDLOGO, CRED, ENDSCRL)。
+- 音楽位置の待ちは「到達または通過」: `demo_mus_reached(order,row)`、
+  原作の `dis_musplus()` は `demo_musplus()` (DIS/DISINT.ASM:242-282) と `demo_musplus_reached()`。
 - `demo_dac[768]`: 原作の VGA DAC (0..63) をそのまま持ち、`demo_dac_upload()` で
   32X のパレット (5bit = 値 >> 1) へ。パレット計算は原作の式のまま書ける。
 - 音楽: 68000 が起動時に `start_order[START_PART]` から鳴らす (`md/main.c`)。
