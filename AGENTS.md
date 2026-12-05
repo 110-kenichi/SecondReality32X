@@ -271,6 +271,11 @@ S にはスレーブの PWM 合成 (割り込み) の時間も入っている (K
   組んでからコピーする方式は、計測では遅かった (K11/K12)。
 - 画面クリアは 32X VDP の auto fill (K7)。fill 中は SH2 がフレームバッファに触れない
   (FBCTL の FEN を待つ)。
+- **フレームバッファへ 1 バイトの 0x00 を書くと無視される** (ares
+  `md/m32x/bus-internal.cpp` writeInternal「8-bit 0x00 writes do not go through」。
+  2026-12-05 RAYSCRL で、書いた 0 を読み返すと前の値のままだった。色 0 の背景に
+  文字が消えずに残った)。8bit で書く値が 0 になりうるときは、16bit/32bit で書くか、
+  未使用の色番号に色 0 と同じ RGB を入れて代わりに書く (`sh/part_rayscrl.c` ZERO_IDX)。
 - SH2 DMAC (サイクルスチール) は遅いが CPU を止めない (K8/K9)。時間に余裕があり、
   CPU に別の仕事があるときだけ使う。
 - **毎フレームの処理で ROM を大量に読まない** (2026-12-05 MNTSCRL: 75 KB の表と
