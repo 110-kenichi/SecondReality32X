@@ -98,6 +98,7 @@ extern MixVoice mix_voices[8];
 int zinitmodule(const void *module);
 int zplaysong(int order);
 int zgotosong(int order, int row);
+void zcarrystate(int order);
 int zstopsong(void);
 int zshutup(void);
 void player_tick(void);

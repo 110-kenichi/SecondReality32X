@@ -2,7 +2,10 @@
  * PC reference render of the sound path, for checking the console output.
  *
  *   cc -O2 -Imd -Icommon tools/host_render.c -o build/host_render
- *   build/host_render build/data.bin seconds out.wav [start order]
+ *   build/host_render build/data.bin seconds out.wav [start order [entry]]
+ * entry: data directory index of the song (0 MUSIC0, 5 MUSIC1). With a
+ * start order, speed / tempo are carried from order 0 (zcarrystate) as
+ * for a demo started at a part.
  *
  * Runs the real 68000 player and packet code (md/player.c, md/sound.c, built
  * for the PC) and feeds the packets to a mixer written the same way as
@@ -142,9 +145,10 @@ int main(int argc, char **argv)
     size_t len = fread(data, 1, sizeof data, f);
     fclose(f);
     (void)len;
-    uint32_t rom_ofs = be32(data + 8);
-    uint32_t size = be32(data + 12);
-    uint8_t pan = data[16];
+    const uint8_t *de = data + 8 + 12 * (argc > 5 ? atoi(argv[5]) : 0);
+    uint32_t rom_ofs = be32(de);
+    uint32_t size = be32(de + 4);
+    uint8_t pan = de[8];
     song = malloc(size);
     memcpy(song, data + rom_ofs - DATA_BASE, size);
 
@@ -179,6 +183,10 @@ int main(int argc, char **argv)
     }
     sound_wait_ready();
     zplaysong(argc > 4 ? atoi(argv[4]) : 0);   /* optional start order */
+    if (argc > 4) {                            /* as a demo started at a part */
+        zcarrystate(atoi(argv[4]));
+        fprintf(stderr, "start order %d: speed %d tempo %d\n", atoi(argv[4]), np_speed, np_tempo);
+    }
     sound_start_song(rom_ofs, pan);
 
     uint32_t total = (uint32_t)(atof(argv[2]) * PWM_CLOCK / PWM_PERIOD);

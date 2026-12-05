@@ -54,7 +54,7 @@ static const u8 *rom_data(u32 offset)
 
 /* U2.ASM restartmus (:348-397): stop, load module `song`, play from
  * `order`. Red / green backdrop = bad ROM data. */
-static void start_music(u32 song, u32 order)
+static void start_music(u32 song, u32 order, int carry)
 {
     const u32 *dir = (const u32 *)rom(DATA_BASE);
     u32 index = song ? DATA_MUSIC1 : DATA_MUSIC0;
@@ -66,6 +66,8 @@ static void start_music(u32 song, u32 order)
     if (!zinitmodule(rom_data(ofs)))
         halt(0x00E0);                                   /* green */
     zplaysong((int)order);
+    if (carry)
+        zcarrystate((int)order);            /* first part only */
     sound_start_song(ofs, e[8]);
 }
 
@@ -76,11 +78,11 @@ void main(void)
     sound_wait_ready();
     backdrop(0x0000);                       /* black: running */
 #ifdef TESTPAT
-    start_music(0, 0);
+    start_music(0, 0, 0);
 #else
     static const u8 start_order[PART_COUNT] = PART_START_ORDER_INIT;
     static const u8 start_song[PART_COUNT] = PART_START_SONG_INIT;
-    start_music(start_song[START_PART], start_order[START_PART]);
+    start_music(start_song[START_PART], start_order[START_PART], 1);
     /* master's requests (parts.h MUSREQ). The master writes 0 when it
      * starts, long before the mixer is ready (sound_wait_ready above), so
      * request number 0 = none. */
@@ -102,7 +104,7 @@ void main(void)
         u16 r = *comm8;
         if ((r ^ req) & 0xF000) {           /* a new request number */
             req = r;
-            start_music((r >> 8) & 1, r & 0xFF);
+            start_music((r >> 8) & 1, r & 0xFF, 0);   /* restartmus */
         }
 #endif
         if (sound_queue_room())

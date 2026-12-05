@@ -704,6 +704,39 @@ int zplaysong(int order) {
     return 1;
 }
 
+/* Speed and tempo as they are when the song, played from order 0, reaches
+ * `order` (for a demo started at a part: the original reaches the part with
+ * the song played through, so its Axx / Txx before the part are in effect;
+ * 2026-12-05 hardware report: MINVBALL alone from MUSIC1 order 64 played
+ * at speed 3 (the header) instead of 6 (A06 in orders 62, 63) until A06 in
+ * order 66, twice as fast). Not for restartmus: the original's zplaysong
+ * starts from the header values. Follows the order list (0xFE skipped,
+ * 0xFF ends) and Cxx (rest of the pattern not played), with the same
+ * rules as process_cell; Bxx is not followed (not used before the parts'
+ * start orders). Call after zplaysong. */
+void zcarrystate(int order) {
+    for (int k = 0; k < order && k < mh->num_orders; k++) {
+        u8 pat = orders[k];
+        if (pat == 0xFE) continue;
+        if (pat == 0xFF) break;
+        const u8 *p = mod + pat_tbl[pat];
+        for (int r = 0; r < 64; r++) {
+            int brk = 0;
+            for (int i = 0; i < CELLS_PER_ROW; i++, p += CELL_SIZE) {
+                u8 cmd = p[3], info = p[4];
+                if (cmd == CMD_SPEED) {
+                    if (info < 0x20) { if (info) np_speed = info; }
+                    else np_tempo = info;
+                } else if (cmd == CMD_TEMPO) {
+                    if (info >= 33) np_tempo = info;
+                } else if (cmd == CMD_PATBREAK)
+                    brk = 1;
+            }
+            if (brk) break;
+        }
+    }
+}
+
 int zgotosong(int order, int r) {
     np_speed = mh->init_speed;
     np_tempo = mh->init_tempo;
