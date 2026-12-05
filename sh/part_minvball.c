@@ -110,11 +110,16 @@ static void make_depth(void)            /* MAIN.C:156-167 */
 }
 
 /* Background (MAIN.C:152-155) by VDP fills: lines 0..99 colour 0, line
- * 100 + a colour 64 + a. A fill is at most 256 words. */
+ * 100 + a colour 64 + a. A fill is at most 256 words and must not cross a
+ * 256-word boundary: on hardware the fill address counts in its low 8 bits
+ * only and wraps inside the 256-word block (2026-12-05 hardware report:
+ * the floor lines, 160 words from 0x100 + 160 * line, left old dots in the
+ * lower right; ares fills on across the boundary, so it did not show). */
 static void vdp_fill(u32 word_adr, u32 words, u8 c)
 {
     while (words) {
-        u32 n = words > 256 ? 256 : words;
+        u32 n = 256 - (word_adr & 255);   /* up to the block's end */
+        if (n > words) n = words;
         while (MARS_VDP_FBCTL & MARS_VDP_FEN) ;
         MARS_VDP_FILLEN = (u16)(n - 1);
         MARS_VDP_FILADR = (u16)word_adr;
