@@ -151,10 +151,17 @@ static u16 t_draw, t_max, t_plz, t_cube, n_over;
 #ifdef PLZ_DIAG
 static u32 dg_shown, dg_sum[2], dg_n[2], dg_max[2], dg_mu[2], dg_units;
 static int dg_scene;
+/* the cube (F turns only): the frame's master times from t0: before the
+ * job (calculate, do_poly), its own units, the wait for the slave and the
+ * units both backed off from; cells: 4-pixel cells the faces cover */
+static u16 dg_ta, dg_tb, dg_tc;
+static u32 dg_cs[4], dg_cn, dg_cx[4];       /* sums of C U W K (cells); the max frame's */
+#define DG_FRT(v) ((v) = frt_read())
 #define DG_MODE() ((int)(dg_shown >> 6) & 1)
 #define DG_DX()   (DG_MODE() ? (u32)wk + 65536 - 0x24000000u : 0)
 #define DG_UNIT() (dg_units++)
 #else
+#define DG_FRT(v) ((void)0)
 #define DG_UNIT() ((void)0)
 #endif
 
@@ -1110,9 +1117,12 @@ static void draw_frame(int pan)
 #ifdef PLZ_DIAG
     cj.dx = DG_DX();
 #endif
+    DG_FRT(dg_ta);
     split_post(JOB_PLZ, 1, 0, CUBE_UNITS);
     u32 w = SPLIT(0, 0, CUBE_UNITS, { cube_unit(u); DG_UNIT(); }, );
+    DG_FRT(dg_tb);
     SPLIT_REST(w, CUBE_UNITS, { cube_unit(u); DG_UNIT(); });
+    DG_FRT(dg_tc);
     cube_lines(pan);
     want_flip = 1;
 }
@@ -1408,6 +1418,9 @@ int plz_frame(u32 s)
                 dg_scene = sc;
                 for (int i = 0; i < 2; i++)
                     dg_sum[i] = dg_n[i] = dg_max[i] = dg_mu[i] = 0;
+                for (int k = 0; k < 4; k++)
+                    dg_cs[k] = dg_cx[k] = 0;
+                dg_cn = 0;
             }
             dg_sum[m] += t_draw;
             dg_mu[m] += dg_units;
@@ -1415,6 +1428,34 @@ int plz_frame(u32 s)
             if (t_draw > dg_max[m])
                 dg_max[m] = t_draw;
             dg_shown++;
+            if (sc && m == 0) {         /* the cube's parts, F turns */
+                u32 c = (u16)(dg_ta - t0), uu = (u16)(dg_tb - dg_ta);
+                u32 ww = (u16)(dg_tc - dg_tb), nc = 0;
+                for (int r = 0; r < CUBE_ROWS; r++)
+                    for (int p = 0; p < cj.polys; p++) {
+                        const cblock *b = &cj.b[cj.first[p]];
+                        int k = cj.nb[p];
+                        while (k && r >= b->y1) { b++; k--; }
+                        if (!k || r < b->y0)
+                            continue;
+                        u32 d = (u32)(r - b->y0);
+                        int x2 = (int)((u32)((u32)b->xx2 + d * (u32)b->ax2) >> 16 & 0xFFFF) >> 2;
+                        int x1 = (int)((u32)((u32)b->xx1 + d * (u32)b->ax1) >> 16 & 0xFFFF) >> 2;
+                        if (x1 < x2)    /* block_row draws nothing */
+                            continue;
+                        if (x2 < CUBE_X0 / 4)   /* the kept cells */
+                            x2 = CUBE_X0 / 4;
+                        if (x1 > (CUBE_X0 + CUBE_W) / 4 - 1)
+                            x1 = (CUBE_X0 + CUBE_W) / 4 - 1;
+                        if (x1 >= x2)
+                            nc += (u32)(x1 - x2 + 1);
+                    }
+                dg_cs[0] += c; dg_cs[1] += uu; dg_cs[2] += ww; dg_cs[3] += nc;
+                dg_cn++;
+                if (t_draw >= dg_max[0]) {
+                    dg_cx[0] = c; dg_cx[1] = uu; dg_cx[2] = ww; dg_cx[3] = nc;
+                }
+            }
             for (int i = 0; i < 2; i++) {
                 u32 n = dg_n[i] ? dg_n[i] : 1;
                 q = buf;
@@ -1422,6 +1463,15 @@ int plz_frame(u32 s)
                 q = text_udec(q, dg_sum[i] / n, 1);
                 q = text_str(q, " "); q = text_udec(q, dg_max[i], 1);
                 q = text_str(q, " M"); q = text_udec(q, dg_mu[i] / n, 1);
+                if (sc) {               /* the cube: C U W K (i 0: the max */
+                    q = buf;            /* frame's, i 1: the averages) */
+                    u32 cn = dg_cn ? dg_cn : 1;
+                    for (int k = 0; k < 4; k++) {
+                        static const char *nm[4] = { "C", " U", " W", " K" };
+                        q = text_str(q, nm[k]);
+                        q = text_udec(q, i ? dg_cs[k] / cn : dg_cx[k], 1);
+                    }
+                }
                 text_draw(4, 2 + (1 + i) * TEXT_CH, buf);
             }
         }
