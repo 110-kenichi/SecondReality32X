@@ -507,7 +507,13 @@ int alku_frame(u32 steps70)
 #endif
         video_flip_request();
         flip_pending = 1;
-        dirty = 0;
+        /* the other buffer gets the same picture at the next call: both
+         * buffers hold what is seen (2026-12-06 hardware: the opening
+         * texts sometimes went black for a moment; the other buffer was
+         * still without the text. Not reproduced in ares, whose window
+         * captures go black now and then even on a still picture; as
+         * BEGLOGO draws both buffers) */
+        dirty = dirty == 1 ? 2 : 0;
     }
     if (done && flip_pending) {
         video_flip_wait();
