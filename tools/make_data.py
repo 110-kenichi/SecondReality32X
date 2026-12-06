@@ -361,6 +361,124 @@ def c_array(name, src, count):
     return bytes(v & 255 for v in vals), 0, None
 
 
+def jp_picture(name, src):
+    """JPLOGO's ICEKNGDM.UP (JP.C:181-200) as the rows the zoom reads:
+    palette as stored (768, 0..63) + 200 rows of 186 bytes. JP.C: row[y] =
+    picture columns 70..253 (184 bytes), row[y][184] = 65, and colour 0 in
+    the 184 bytes -> 64 (palette[64] is set to black). The 400 rows are
+    shrunk to 200 as the other 400-line pictures (convert_picture_400: each
+    new row is the 2-line box filter of rows 2y, 2y + 1, nearest colour among
+    the colours the 184 bytes use). Byte 185 = 0: the zoom table's "0" pixels
+    (jp_zoom)."""
+    w, h, cols, pal, rows = readp(open(os.path.join(ROOT, src), 'rb').read())
+    assert (w, h) == (320, 400), (name, w, h)
+    pal = pal + bytes(768 - len(pal))
+    rgb = [tuple(pal[3 * i:3 * i + 3]) for i in range(256)]
+    rr = [bytes(64 if b == 0 else b for b in r[70:254]) + bytes([65]) for r in rows]
+    used = sorted(set(b for r in rr for b in r[:184]))   # (65 only in byte 184)
+    cache = {}
+    out = bytearray(pal)
+    for y in range(200):
+        for a, b in zip(rr[2 * y], rr[2 * y + 1]):
+            if a == b:
+                out.append(a)
+                continue
+            key = (a, b) if a < b else (b, a)
+            if key not in cache:
+                avg = [(rgb[a][k] + rgb[b][k]) / 2 for k in range(3)]
+                cache[key] = min(used, key=lambda c: sum((rgb[c][k] - avg[k]) ** 2
+                                                         for k in range(3)))
+            out.append(cache[key])
+        out.append(0)
+    print(f'{name}: 184 + 1 columns x 400 -> 200 rows (2-line box filter), colours {used}')
+    return bytes(out), 0, None
+
+
+def jp_zoom(name, src):
+    """JPLOGO/ZOOM.INC (the zoom routines ASM.ASM _linezoom calls through
+    zoomt[a & ~1], a <= 318) run here on symbols: what each routine writes
+    to the 320 pixels of a line. Unchained VGA: byte o, plane p = pixel
+    4o + p; out dx,al (dx = 3C5h) sets the planes a byte write goes to.
+    Entry (_linezoom): ax = 0, all planes. Every routine writes pixels
+    32..287 exactly (checked here), each either row byte n (0..184) or 0.
+    Out: 160 bytes, the routine of zoomt entry i (a = 2i), then 256 bytes a
+    routine: the row byte of pixels 32..287, 185 for 0 (jp_picture)."""
+    import re
+    table, routines, cur = [], {}, None
+    for ln in open(os.path.join(ROOT, src), encoding='ascii'):
+        ln = ln.strip()
+        m = re.match(r'dw OFFSET @(zoom\d+)$', ln)
+        if m:
+            table.append(m.group(1))
+            continue
+        m = re.match(r'@(zoom\d+):$', ln)
+        if m:
+            cur = m.group(1)
+            routines[cur] = []
+            continue
+        if cur and ln:
+            routines[cur].append(ln)
+    assert len(table) == 160, len(table)
+    names = sorted(routines, key=lambda t: int(t[4:]))
+    maps = []
+    for nm in names:
+        al = ah = ('k', 0)
+        mask = 15
+        pix = [None] * 320
+        def st(o, v):
+            for pl in range(4):
+                if mask >> pl & 1:
+                    pix[4 * o + pl] = v
+        for ins in routines[nm]:
+            if ins == 'ret':
+                break
+            m = re.match(r'mov es:\[di\+(\d+)\],(ax|al|ah)$', ins)
+            if m:
+                o = int(m.group(1))
+                if m.group(2) == 'ax':
+                    st(o, al)
+                    st(o + 1, ah)
+                else:
+                    st(o, al if m.group(2) == 'al' else ah)
+                continue
+            m = re.match(r'mov (al|ah),ds:\[si\+(\d+)\]$', ins)
+            if m:
+                if m.group(1) == 'al':
+                    al = ('s', int(m.group(2)))
+                else:
+                    ah = ('s', int(m.group(2)))
+                continue
+            m = re.match(r'mov al,(\d+)$', ins)
+            if m:
+                al = ('k', int(m.group(1)))
+                continue
+            if ins == 'out dx,al':
+                assert al[0] == 'k'
+                mask = al[1]
+                continue
+            if ins == 'xor al,al':
+                al = ('k', 0)
+                continue
+            if ins == 'xor ah,ah':
+                ah = ('k', 0)
+                continue
+            raise SystemExit(f'{src}: {nm}: {ins}')
+        assert all(v is None for v in pix[:32] + pix[288:]), nm
+        mp = bytearray()
+        for v in pix[32:288]:
+            assert v is not None, nm
+            if v[0] == 'k':
+                assert v[1] == 0, nm
+                mp.append(185)
+            else:
+                assert v[1] <= 184, nm
+                mp.append(v[1])
+        maps.append(bytes(mp))
+    out = bytes(names.index(t) for t in table) + b''.join(maps)
+    print(f'{name}: {len(names)} routines, {len(out)} bytes')
+    return out, 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
@@ -440,6 +558,14 @@ entries = [
     le_words_s8('comanw1', 'assets/coman/W1DTA.BIN', 32768),
     le_words_s8('comanw2', 'assets/coman/W2DTA.BIN', 32768),
     coman_loop('comanloop', 'assets/coman/THELOOP.INC'),     # 39
+    # 40..42 sh/part_jplogo.c: reference/SecondReality/JPLOGO (JP.C +
+    # ASM.ASM = JPLOGO.EXE, MAKEFILE). ICEKNGDM.UP is the same bytes as the
+    # C++ version's Parts/JPLOGO/JP_Data.cpp jl_pic (checked 2026-12-06).
+    # SIN1024.INC is JPLOGO's own: entry 256 is 255 (DOTS' and the C++
+    # version's common table: 256).
+    jp_picture('jppic', 'assets/jplogo/ICEKNGDM.UP'),
+    jp_zoom('jpzoom', 'assets/jplogo/ZOOM.INC'),
+    inc_words('jpsin', 'assets/jplogo/SIN1024.INC', 1024),
 ]
 
 head = 8 + 12 * len(entries)

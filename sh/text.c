@@ -59,8 +59,8 @@ void text_draw(int x, int y, const char *s)
             break;
         const u8 *g = find_glyph(*s);
         for (int r = 0; r < TEXT_CH; r++) {
-            if (y + r >= IMG_H)
-                break;
+            if (y + r >= (0x20000 - IMG_BYTE) / IMG_W)  /* the frame buffer's */
+                break;                  /* end (JPLOGO's text is below the image) */
             /* glyph row (r - 2) / 2 for cell rows 2..15, blank otherwise */
             int gr = (r - 2) >> 1;
             u8 bits = (r >= 2 && gr < 7) ? g[gr] : 0;
