@@ -721,8 +721,19 @@ static struct {
 static int nblocks;
 static cblock eb;                       /* the edges now */
 
-static const u8 start_mask[4] = { 15, 14, 12, 8 };  /* PLZA.ASM:13-20 */
-static const u8 end_mask[4] = { 1, 3, 7, 15 };
+/* PLZA.ASM:13-20 (not const: in SDRAM, as a row reads them; ROM reads
+ * are slow) */
+static u8 start_mask[4] = { 15, 14, 12, 8 };
+static u8 end_mask[4] = { 1, 3, 7, 15 };
+
+/* a row's divisions: the SH-2's division unit (hw.h hw_div, same result
+ * as C's /), not libgcc's __sdivsi3, which is in ROM (hardware 2026-12-06:
+ * the rows' setup was 32% of the cube's master time) */
+#if defined(__sh__) || defined(__SH2__)
+#define ROW_DIV(n, d) hw_div((n), (d))
+#else
+#define ROW_DIV(n, d) ((n) / (d))
+#endif
 
 /* cell (byte) b of a row: pixels 4b..4b + 3; kept cells: VGA x 160..483 */
 #define CELL_IN(b)  ((u32)(b) - CUBE_X0 / 4 <= (CUBE_W - 4) / 4)
@@ -900,8 +911,8 @@ static RAMCODE void block_row(volatile u8 *row, const cblock *e, u32 color,
          * and goes to ah when i and cnt have the same parity (the odd
          * byte, then plz_y's pairs) */
         s32 cnt = (s32)n - 1;
-        s32 addy = (e->txy2 - e->txy1) / cnt;
-        s32 addx = (e->txx2 - e->txx1) / cnt;
+        s32 addy = ROW_DIV(e->txy2 - e->txy1, cnt);
+        s32 addx = ROW_DIV(e->txx2 - e->txx1, cnt);
         u32 ecx = (u32)addy;
         u32 hi = (u32)addx << 16, lo = (u32)addx >> 16 & 0xFFFF;
         u32 edx = (u32)addy << 16 | ((u32)addy >> 16 & 0xFF) << 8
