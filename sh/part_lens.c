@@ -374,7 +374,7 @@ static void rotate(int x, int y, int xa, int ya)
     /* the texels read cache-through (2026-12-06 hardware, build/p9prof
      * against build/p9profct: cached, 12400 counts when zoomed out the
      * most, each texel then a new cache line; cache-through, just under
-     * 12000 both zoomed out and zoomed in) */
+     * 12000 zoomed out the most, about 11000 zoomed in) */
     src = (const u8 *)CACHE_THROUGH(src);
     rot.src = src;
     run_job(J_ROT);
