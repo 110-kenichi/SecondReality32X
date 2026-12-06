@@ -160,11 +160,20 @@ enum { P_START, P1_WAIT, P1, P2_WAIT, P2, P2_END, P3, P_DONE };
 /* colours pal_lo..pal_hi - 1 changed since the last upload; a fade row
  * already in the DAC is not made again (fade_x, fade2_x) */
 static int pal_lo, pal_hi, fade_x, fade2_x;
+static u16 pal16[256];                  /* demo_dac as the 32X's colours */
+/* fade rows asked for by the drawing of this call, made after its flip
+ * request (off the way between the VBlank and the drawing; 2026-12-06
+ * hardware: the white fade 12018 counts) */
+static int fade_req, fade2_req;
 
 static void dac_set(const u8 *p, int first, int n)   /* setpalarea */
 {
     for (int i = 0; i < n * 3; i++)
         demo_dac[first * 3 + i] = p[i];
+    for (int i = first; i < first + n; i++) {   /* as demo_dac_upload */
+        const u8 *c = &demo_dac[i * 3];
+        pal16[i] = (u16)((c[0] >> 1) | (c[1] >> 1) << 5 | (c[2] >> 1) << 10);
+    }
     if (!pal_pending || first < pal_lo)
         pal_lo = first;
     if (!pal_pending || first + n > pal_hi)
@@ -172,16 +181,12 @@ static void dac_set(const u8 *p, int first, int n)   /* setpalarea */
     pal_pending = 1;
 }
 
-/* demo_dac_upload for the changed colours only (in the frame's time
- * before the drawing; 2026-12-06 hardware: the final fade over 12000) */
+/* demo_dac_upload for the changed colours only, already converted (in
+ * the frame's time before the drawing; 2026-12-06 hardware: the final
+ * fade over 12000) */
 static void dac_upload_changed(void)
 {
-    static u16 pal[256];
-    for (int i = pal_lo; i < pal_hi; i++) {
-        const u8 *c = &demo_dac[i * 3];
-        pal[i] = (u16)((c[0] >> 1) | (c[1] >> 1) << 5 | (c[2] >> 1) << 10);
-    }
-    video_set_palette(pal + pal_lo, pal_lo, pal_hi - pal_lo);
+    video_set_palette(pal16 + pal_lo, pal_lo, pal_hi - pal_lo);
 }
 
 /* measurement build only: the overlay's colours (text.h) stay readable
@@ -508,6 +513,7 @@ void lens_init(void)
     armed = 0;
     flip_pending = pal_pending = 0;
     fade_x = fade2_x = -1;
+    fade_req = fade2_req = -1;
     g_n = 0;
 #ifdef PART_PROF
     t_max = n_over = 0;
@@ -604,7 +610,7 @@ int lens_frame(u32 s)
         }
         if (uframe < 96) {                  /* :142-147 */
             int a = (uframe - 32) / 2;
-            pal_fade2(a < 0 ? 0 : a);
+            fade2_req = a < 0 ? 0 : a;
         }
         if (lens_u[bb] != NO_LENS) {
             lj.old_u = lens_u[bb];
@@ -655,10 +661,10 @@ int lens_frame(u32 s)
             frame += (int)s;                /* :265-273 */
             if (frame > 2000 - 128) {
                 int a = (frame - (2000 - 128)) / 2;
-                pal_fade(a > 63 ? 63 : a);
+                fade_req = a > 63 ? 63 : a;
             }
             if (frame < 16)
-                pal_fade(64 + frame);
+                fade_req = 64 + frame;
         }
         if (frame >= 2000 || demo_musplus_reached(&armed, -4)) {
             for (int i = 0; i < 768; i++)   /* :274-275 */
@@ -713,6 +719,14 @@ int lens_frame(u32 s)
         video_flip_request();
         flip_pending = 1;
         want_flip = 0;
+    }
+    if (fade_req >= 0) {                    /* uploaded after the flip */
+        pal_fade(fade_req);
+        fade_req = -1;
+    }
+    if (fade2_req >= 0) {
+        pal_fade2(fade2_req);
+        fade2_req = -1;
     }
     return 0;
 }
