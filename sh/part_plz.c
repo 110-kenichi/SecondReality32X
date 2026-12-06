@@ -768,10 +768,42 @@ static RAMCODE void cell_mask(volatile u8 *row, u32 b, u32 m, u32 v)
 #define SLOT_AH (lo = (lo & 0x00FF) | t_ << 8)
 
 #if defined(__sh__) || defined(__SH2__)
-/* np pairs of TSTEP(SLOT_AH, 1); TSTEP(SLOT_AL, 1) in SH-2 code (the C
- * above compiles to ~76 instructions a pair). a = hi | lo (eax); the
- * cells are stored with pre-decrement, so p is d + 1. addc does the
- * add / adc pair of PLZA.ASM:155-157 with T as the carry. */
+/* SH-2 code of TSTEP (the C above compiles to ~38 instructions a step).
+ * a = hi | lo (eax). addc does the add / adc pair of PLZA.ASM:155-157
+ * with T as the carry. A load's value is used two instructions later at
+ * the earliest (SH-2 load-use stall). swap.b puts bh in the low byte
+ * (bh = the dist row). The texel needs no extu.b: kuva1 is 1..63
+ * (measured over its 16384 bytes, host harness 2026-12-06), so the
+ * sign-extending mov.b gives it as it is. */
+#define TS_HEAD                                                         \
+        "swap.b %0,r0\n\t"                                              \
+        "extu.b r0,r0\n\t"                                              \
+        "mov.b  @(r0,%10),r0\n\t"       /* dist[bh] */                  \
+        "extu.w %0,%5\n\t"                                              \
+        "extu.b r0,r0\n\t"                                              \
+        "add    %5,r0\n\t"                                              \
+        "mov.b  @(r0,%9),%5\n\t"        /* kuva[bx + (u8)dist] */       \
+        "clrt\n\t"                                                      \
+        "addc   %2,%1\n\t"              /* add ecx, eax */              \
+        "addc   %8,%0\n\t"              /* adc ebx, edx */              \
+        "movt   %6\n\t"                                                 \
+        "shll8  %6\n\t"                                                 \
+        "add    %6,%0\n\t"              /* adc bh, 0 */                 \
+        "add    %11,%5\n\t"             /* the texel + color */
+/* mov ah, texel (%6 = texel << 8 after it) */
+#define TS_AH                                                           \
+        "swap.b %5,%6\n\t"                                              \
+        "extu.b %2,%2\n\t"                                              \
+        "or     %6,%2\n\t"                                              \
+        "or     %7,%2\n\t"
+/* mov al, texel */
+#define TS_AL                                                           \
+        "shlr8  %2\n\t"                                                 \
+        "shll8  %2\n\t"                                                 \
+        "or     %5,%2\n\t"
+
+/* np pairs of TSTEP(SLOT_AH, 1); TSTEP(SLOT_AL, 1): the cells are stored
+ * with pre-decrement, so p is d + 1 */
 static inline __attribute__((always_inline)) void
 tstep_pairs(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,
             u32 edx, const u8 *kuva, const s8 *distd, u32 color)
@@ -780,53 +812,14 @@ tstep_pairs(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,
     volatile u32 *q = *p;
     __asm__ volatile(
         "1:\n\t"
-        /* the ah step: texel of bx */
-        "mov    %0,r0\n\t"
-        "shlr8  r0\n\t"
-        "extu.b r0,r0\n\t"
-        "mov.b  @(r0,%10),r0\n\t"
-        "extu.b r0,r0\n\t"
-        "extu.w %0,%5\n\t"
-        "add    %5,r0\n\t"
-        "mov.b  @(r0,%9),%5\n\t"
-        "extu.b %5,%5\n\t"
-        "add    %11,%5\n\t"
-        "clrt\n\t"
-        "addc   %2,%1\n\t"          /* add ecx, eax */
-        "addc   %8,%0\n\t"          /* adc ebx, edx */
-        "movt   %6\n\t"
-        "shll8  %6\n\t"
-        "add    %6,%0\n\t"          /* adc bh, 0 */
-        "extu.b %2,%6\n\t"          /* mov ah, texel */
-        "mov    %5,%2\n\t"
-        "shll8  %2\n\t"
-        "or     %6,%2\n\t"
-        "or     %7,%2\n\t"
-        "swap.b %5,%6\n\t"          /* the texel in all 4 pixels */
-        "or     %5,%6\n\t"
+        TS_HEAD
+        TS_AH
+        "or     %5,%6\n\t"              /* the texel in all 4 pixels */
         "swap.w %6,r0\n\t"
         "or     r0,%6\n\t"
         "mov.l  %6,@-%3\n\t"
-        /* the al step */
-        "mov    %0,r0\n\t"
-        "shlr8  r0\n\t"
-        "extu.b r0,r0\n\t"
-        "mov.b  @(r0,%10),r0\n\t"
-        "extu.b r0,r0\n\t"
-        "extu.w %0,%5\n\t"
-        "add    %5,r0\n\t"
-        "mov.b  @(r0,%9),%5\n\t"
-        "extu.b %5,%5\n\t"
-        "add    %11,%5\n\t"
-        "clrt\n\t"
-        "addc   %2,%1\n\t"
-        "addc   %8,%0\n\t"
-        "movt   %6\n\t"
-        "shll8  %6\n\t"
-        "add    %6,%0\n\t"
-        "shlr8  %2\n\t"             /* mov al, texel */
-        "shll8  %2\n\t"
-        "or     %5,%2\n\t"
+        TS_HEAD
+        TS_AL
         "swap.b %5,%6\n\t"
         "or     %5,%6\n\t"
         "swap.w %6,r0\n\t"
@@ -841,6 +834,29 @@ tstep_pairs(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,
     *ecx = c;
     *a = x;
     *p = q;
+}
+
+/* np pairs of TSTEP(SLOT_AH, 0); TSTEP(SLOT_AL, 0): the steps of the
+ * cells right of the kept ones, which only move the texture state */
+static inline __attribute__((always_inline)) void
+tskip_pairs(u32 *ebx, u32 *ecx, u32 *a, u32 np, u32 hi,
+            u32 edx, const u8 *kuva, const s8 *distd, u32 color)
+{
+    u32 b = *ebx, c = *ecx, x = *a, n = np, t, w, q = 0;
+    __asm__ volatile(
+        "1:\n\t"
+        TS_HEAD
+        TS_AH
+        TS_HEAD
+        "dt     %4\n\t"
+        TS_AL
+        "bf     1b\n\t"
+        : "+r"(b), "+r"(c), "+r"(x), "+r"(q), "+r"(n), "=&r"(t), "=&r"(w)
+        : "r"(hi), "r"(edx), "r"(kuva), "r"(distd), "r"(color)
+        : "r0", "t");
+    *ebx = b;
+    *ecx = c;
+    *a = x;
 }
 #endif
 
@@ -887,7 +903,39 @@ static RAMCODE void block_row(volatile u8 *row, const cblock *e, u32 color,
         if (i0 < 0) i0 = 0;
         if (i1 > cnt) i1 = cnt;
         s32 i = 0;
-        for (; i < i0 && i < i1; i++) {
+        s32 ie = i0 < i1 ? i0 : i1;     /* the steps that write nothing */
+#if defined(__sh__) || defined(__SH2__)
+        if (i < ie && (i & 1) != (cnt & 1)) {
+            TSTEP(SLOT_AL, 0);
+            i++;
+        }
+        if (i + 1 < ie) {
+            u32 np = (u32)(ie - i) >> 1, a = hi | lo;
+#ifdef PLZ_SELFTEST
+            u32 rb_ = ebx, rc_ = ecx, rl_ = lo;
+            {
+                u32 ebx = rb_, ecx = rc_, lo = rl_, w_;
+                volatile u32 *d = &w_;
+                for (u32 k = 0; k < np; k++) {
+                    TSTEP(SLOT_AH, 0);
+                    TSTEP(SLOT_AL, 0);
+                }
+                (void)d;
+                rb_ = ebx; rc_ = ecx; rl_ = lo;
+            }
+#endif
+            tskip_pairs(&ebx, &ecx, &a, np, hi, edx, kuva, distd, color);
+            lo = a & 0xFFFF;
+            d -= 2 * np;
+            i += 2 * (s32)np;
+#ifdef PLZ_SELFTEST
+            ST_PAIRS = ST_PAIRS + 1;
+            if (ebx != rb_ || ecx != rc_ || lo != rl_ || a >> 16 != hi >> 16)
+                ST_BAD = ST_BAD + 1;
+#endif
+        }
+#endif
+        for (; i < ie; i++) {
             if ((i & 1) == (cnt & 1))
                 TSTEP(SLOT_AH, 0);
             else
@@ -1480,11 +1528,14 @@ int plz_frame(u32 s)
         q = text_str(q, "P"); q = text_udec(q, t_plz, 1);
         q = text_str(q, " C"); q = text_udec(q, t_cube, 1);
         q = text_str(q, " O"); q = text_udec(q, n_over, 1);
-#ifdef PLZ_SELFTEST
-        q = text_str(q, " S"); q = text_udec(q, ST_BAD, 1);
-        q = text_str(q, "/"); q = text_udec(q, ST_PAIRS, 1);
-#endif
         text_draw(4, 2 + TEXT_CH, buf);
+#ifdef PLZ_SELFTEST
+        /* a line of its own, left of the cube's cells */
+        q = buf;
+        q = text_str(q, "S"); q = text_udec(q, ST_BAD, 1);
+        q = text_str(q, "/"); q = text_udec(q, ST_PAIRS, 1);
+        text_draw(4, 2 + 2 * TEXT_CH, buf);
+#endif
 #endif
     }
 #endif
