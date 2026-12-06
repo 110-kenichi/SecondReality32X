@@ -150,6 +150,7 @@ static struct {
 
 #ifdef PART_PROF
 static u16 t_draw, t_max;
+static u16 x_sc[4], n_over;         /* max per scene: wipe, lens, rotate, white fade */
 #endif
 
 enum { P_START, P1_WAIT, P1, P2_WAIT, P2, P2_END, P3, P_DONE };
@@ -505,7 +506,9 @@ void lens_init(void)
     fade_x = fade2_x = -1;
     g_n = 0;
 #ifdef PART_PROF
-    t_max = 0;
+    t_max = n_over = 0;
+    for (int i = 0; i < 4; i++)
+        x_sc[i] = 0;
 #endif
 }
 
@@ -678,6 +681,14 @@ int lens_frame(u32 s)
     t_draw = (u16)(frt_read() - t0);
     if (t_draw > t_max)
         t_max = t_draw;
+    {
+        int sc = phase <= P2_WAIT ? 0 : phase <= P2_END ? 1
+               : frame > 2000 - 128 ? 3 : 2;
+        if (t_draw > x_sc[sc])
+            x_sc[sc] = t_draw;
+        if (t_draw > 12000)
+            n_over++;
+    }
     if (want_flip) {
         char buf[40], *q = buf;
         q = text_str(q, "D"); q = text_udec(q, t_draw, 1);
@@ -685,6 +696,13 @@ int lens_frame(u32 s)
         q = text_str(q, " F"); q = text_udec(q, SHARED->s_mix_late, 1);
         q = text_str(q, " U"); q = text_udec(q, SHARED->s_underruns, 1);
         text_draw(4, 2, buf);
+        q = buf;
+        q = text_str(q, "W"); q = text_udec(q, x_sc[0], 1);
+        q = text_str(q, " L"); q = text_udec(q, x_sc[1], 1);
+        q = text_str(q, " R"); q = text_udec(q, x_sc[2], 1);
+        q = text_str(q, " P"); q = text_udec(q, x_sc[3], 1);
+        q = text_str(q, " O"); q = text_udec(q, n_over, 1);
+        text_draw(4, 2 + TEXT_CH, buf);
     }
 #endif
     if (want_flip) {
