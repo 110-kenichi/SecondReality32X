@@ -774,15 +774,27 @@ static RAMCODE void cell_mask(volatile u8 *row, u32 b, u32 m, u32 v)
  * the earliest (SH-2 load-use stall). swap.b puts bh in the low byte
  * (bh = the dist row). The texel needs no extu.b: kuva1 is 1..63
  * (measured over its 16384 bytes, host harness 2026-12-06), so the
- * sign-extending mov.b gives it as it is. */
-#define TS_HEAD                                                         \
+ * sign-extending mov.b gives it as it is.
+ * PLZ_DIAG_NOTEX / PLZ_DIAG_NOSTORE: measurement only (wrong pictures),
+ * the cells without the texel read (texel 1) / without the store. */
+#ifdef PLZ_DIAG_NOTEX
+#define TS_TEX "mov    #1,%5\n\t"
+#else
+#define TS_TEX "mov.b  @(r0,%9),%5\n\t"
+#endif
+#ifdef PLZ_DIAG_NOSTORE
+#define TS_STORE "add    #-4,%3\n\t"
+#else
+#define TS_STORE "mov.l  %6,@-%3\n\t"
+#endif
+#define TS_HEAD                                                        \
         "swap.b %0,r0\n\t"                                              \
         "extu.b r0,r0\n\t"                                              \
         "mov.b  @(r0,%10),r0\n\t"       /* dist[bh] */                  \
         "extu.w %0,%5\n\t"                                              \
         "extu.b r0,r0\n\t"                                              \
         "add    %5,r0\n\t"                                              \
-        "mov.b  @(r0,%9),%5\n\t"        /* kuva[bx + (u8)dist] */       \
+        TS_TEX                          /* kuva[bx + (u8)dist] */       \
         "clrt\n\t"                                                      \
         "addc   %2,%1\n\t"              /* add ecx, eax */              \
         "addc   %8,%0\n\t"              /* adc ebx, edx */              \
@@ -817,7 +829,7 @@ tstep_pairs(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,
         "or     %5,%6\n\t"              /* the texel in all 4 pixels */
         "swap.w %6,r0\n\t"
         "or     r0,%6\n\t"
-        "mov.l  %6,@-%3\n\t"
+        TS_STORE
         TS_HEAD
         TS_AL
         "swap.b %5,%6\n\t"
@@ -826,7 +838,7 @@ tstep_pairs(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,
         "or     r0,%6\n\t"
         "dt     %4\n\t"
         "bf.s   1b\n\t"
-        "mov.l  %6,@-%3\n\t"
+        TS_STORE
         : "+r"(b), "+r"(c), "+r"(x), "+r"(q), "+r"(n), "=&r"(t), "=&r"(w)
         : "r"(hi), "r"(edx), "r"(kuva), "r"(distd), "r"(color)
         : "r0", "t", "memory");
@@ -1520,6 +1532,7 @@ int plz_frame(u32 s)
                         q = text_udec(q, i ? dg_cs[k] / cn : dg_cx[k], 1);
                     }
                 }
+                q = text_str(q, "  ");  /* over the digits of before */
                 text_draw(4, 2 + (1 + i) * TEXT_CH, buf);
             }
         }
