@@ -97,6 +97,7 @@ static struct {
     u8 buf;
     s16 xs[COLS], ys[COLS];             /* xa & ~1, ya & ~1 */
     const s8 *t;                        /* wt (COMAN_DIAG: by turns) */
+    u8 cm;                              /* COMAN_DIAG: the column's way */
 } cj;
 static u8 ctop[2][COLS];                /* the buffer's top row of a column (200: none) */
 
@@ -107,7 +108,8 @@ static s16 rot, rot2, xwav, ywav;
 static u16 t_draw, t_max, n_over;
 #endif
 #ifdef COMAN_DIAG       /* with PART_PROF: line 3 T / C, avg and max */
-static u32 dg_m, dg_n_all, dg_sum[2], dg_n[2], dg_max[2];
+static u32 dg_m, dg_n_all, dg_sum[4], dg_n[4], dg_max[4], dg_mu, dg_musum;
+u32 coman_col_ns(const void *), coman_col_sm(const void *), coman_col_nssm(const void *);
 #endif
 
 enum { P_WAIT, P_RUN, P_DONE };
@@ -206,7 +208,14 @@ static RAMCODE void column(u32 a)
     ca.t = cj.t;
     ca.blk = blk;
 #if defined(__sh__) || defined(__SH2__)
+#ifdef COMAN_DIAG
+    volatile u16 *p = (volatile u16 *)(cj.cm == 1 ? coman_col_ns(&ca)
+                                       : cj.cm == 2 ? coman_col_sm(&ca)
+                                       : cj.cm == 3 ? coman_col_nssm(&ca)
+                                       : coman_col_asm(&ca));
+#else
     volatile u16 *p = (volatile u16 *)coman_col_asm(&ca);
+#endif
 #ifdef COMAN_SELFTEST
     {
         u16 r[400];                     /* (in the stack: both CPUs) */
@@ -283,10 +292,13 @@ static void draw(void)
     cj.buf = (u8)bb;
     cj.t = wt;
 #ifdef COMAN_DIAG
-    /* measurement: the table cache-through (0, as wt) or cached (1) by
-     * turns, frame by frame */
-    dg_m = dg_n_all++ & 1;
-    if (dg_m)
+    /* measurement, frame by frame by turns: 0 as it is, 1 no frame
+     * buffer stores, 2 the wave reads from 256 cached bytes of the table,
+     * 3 both (wrong pictures in 1-3). 2026-12-06 hardware, cache-through /
+     * cached table by turns: T 30760 / 32119, C 33697 / 37010 (avg / max) */
+    dg_m = dg_n_all++ & 3;
+    cj.cm = (u8)dg_m;
+    if (dg_m >= 2)
         cj.t = (const s8 *)part_work;
 #endif
     for (int a = 0; a < COLS; a++) {
@@ -294,8 +306,14 @@ static void draw(void)
         cj.ys[a] = (s16)(col_ya(a) & ~1);
     }
     split_post(JOB_COMAN, 0, 0, UNITS);
+#ifdef COMAN_DIAG
+    dg_mu = 0;                          /* the master's units */
+    u32 w = SPLIT(0, 0, UNITS, { unit(u); dg_mu++; }, );
+    SPLIT_REST(w, UNITS, { unit(u); dg_mu++; });
+#else
     u32 w = SPLIT(0, 0, UNITS, unit(u), );
     SPLIT_REST(w, UNITS, unit(u));
+#endif
 }
 
 /* ---- the part ---- */
@@ -484,6 +502,8 @@ int coman_frame(u32 s)
 #ifdef COMAN_DIAG
         dg_sum[dg_m] += t_draw;
         dg_n[dg_m]++;
+        if (dg_m == 0)
+            dg_musum += dg_mu;
         if (t_draw > dg_max[dg_m])
             dg_max[dg_m] = t_draw;
 #define COMAN_PROF_LINES 3
@@ -511,11 +531,12 @@ int coman_frame(u32 s)
 #endif
         text_draw(4, 2 + TEXT_CH, buf);
 #ifdef COMAN_DIAG
-        q = buf;
-        for (int i = 0; i < 2; i++) {
-            q = text_str(q, i ? " C" : "T");
+        q = buf;                        /* the ways' averages; K the */
+        q = text_str(q, "K");           /* master's units of 80 (way 0) */
+        q = text_udec(q, dg_musum / (dg_n[0] ? dg_n[0] : 1), 1);
+        for (int i = 0; i < 4; i++) {
+            q = text_str(q, " ");
             q = text_udec(q, dg_sum[i] / (dg_n[i] ? dg_n[i] : 1), 1);
-            q = text_str(q, " "); q = text_udec(q, dg_max[i], 1);
         }
         text_draw(4, 2 + 2 * TEXT_CH, buf);
 #endif

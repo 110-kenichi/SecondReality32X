@@ -62,7 +62,7 @@ $(B)/sh/%.o: sh/%.c | $(B)/sh
 
 # hand-written SH-2 code (sh/*.S, through the C preprocessor)
 $(B)/sh/%.o: sh/%.S | $(B)/sh
-	$(SHCC) -m2 -mb -c $< -o $@
+	$(SHCC) -m2 -mb $(DEFS) -c $< -o $@
 
 $(B)/sr32x.elf: $(SHOBJS) sh/sh.ld
 	$(SHCC) $(SHLDFLAGS) $(SHOBJS) -o $@ $(SHLIBS)

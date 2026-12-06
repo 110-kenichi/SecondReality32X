@@ -17,13 +17,21 @@
 	.section .data.ramcode,"awx",@progbits
 	.align	2
 
-.macro	BLOCKS	m
+.macro	BLOCKS	m, small=0, nost=0
 .Lseek\m:
 	add	r5,r3			! add si, xsina
+	.if \small			! COMAN_DIAG: 256 bytes of the table
+	extu.b	r3,r0
+	.else
 	extu.w	r3,r0
+	.endif
 	mov.b	@(r0,r8),r7		! mov bx, fs:[si]
 	add	r6,r4			! add di, ysina
+	.if \small
+	extu.b	r4,r0
+	.else
 	extu.w	r4,r0
+	.endif
 	mov.b	@(r0,r8),r0
 	add	r0,r7			! add bx, gs:[di]
 	mov.w	@r10,r0
@@ -51,7 +59,11 @@
 	swap.w	r0,r0			! the eax add, integer high
 .Lrow\m:
 	add	r0,r1			! add eax, const
+	.if \nost			! COMAN_DIAG: no store
+	nop
+	.else
 	mov.w	r13,@r9			! mov es:[bp], dl
+	.endif
 	add	r11,r9
 	cmp/ge	r7,r1
 	bf/s	.Lrow\m
@@ -61,8 +73,9 @@
 .Ldone\m:
 .endm
 
-	.global	_coman_col_asm
-_coman_col_asm:
+.macro	COLFN	name, sfx, small=0, nost=0
+	.global	_\name
+_\name:
 	mov.l	r8,@-r15
 	mov.l	r9,@-r15
 	mov.l	r10,@-r15
@@ -80,14 +93,14 @@ _coman_col_asm:
 	add	r5,r3			! block 0: only its seeko
 	add	r6,r4
 	add	#8,r10
-	mov.l	.Lv0,r1
-	mov.l	.Lk1,r2
+	mov.l	.Lv0\sfx,r1
+	mov.l	.Lk1\sfx,r2
 	mov	#-80,r11
 	shll2	r11			! -320
 	mov	#10,r14
 	shll8	r14			! 0x0A00
 	mov	#63,r12
-	BLOCKS	1
+	BLOCKS	1\sfx, \small, \nost
 	shll	r5			! xsina2 = xsina1 * 2
 	shll	r6
 	shll	r2			! K = 2 K + 0x10000
@@ -96,7 +109,7 @@ _coman_col_asm:
 	add	r0,r2
 	shll	r14			! 0x1400
 	mov	#64,r12
-	BLOCKS	2
+	BLOCKS	2\sfx, \small, \nost
 	mov	r9,r0
 	mov.l	@r15+,r14
 	mov.l	@r15+,r13
@@ -108,5 +121,13 @@ _coman_col_asm:
 	mov.l	@r15+,r8
 
 	.align	2
-.Lv0:	.long	0xFFF9EC00		! COMAN_V0
-.Lk1:	.long	0xFFF9EC01		! COMAN_K1
+.Lv0\sfx:	.long	0xFFF9EC00		! COMAN_V0
+.Lk1\sfx:	.long	0xFFF9EC01		! COMAN_K1
+.endm
+
+	COLFN	coman_col_asm, a
+#ifdef COMAN_DIAG
+	COLFN	coman_col_ns, b, 0, 1
+	COLFN	coman_col_sm, c, 1, 0
+	COLFN	coman_col_nssm, d, 1, 1
+#endif
