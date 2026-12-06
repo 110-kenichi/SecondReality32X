@@ -39,6 +39,8 @@ void s_main(void)
                 rayscrl_slave(kind, a, b, j);
             else if (kind == JOB_LENS)
                 lens_slave(kind, a, b, j);
+            else if (kind == JOB_PLZ)
+                plz_slave(kind, a, b, j);
             sh->s_job_ticks = (u16)(frt_read() - t0);
             sh->s_job_mix = mixer_ticks_sum - m0;  /* of it, the mixer */
             last_job = j;

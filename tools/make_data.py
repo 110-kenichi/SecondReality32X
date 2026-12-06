@@ -226,6 +226,85 @@ def lens_picture(name, exb, final):
     return e[16:784] + pic, 0, None
 
 
+
+def plz_rata(name, src):
+    """PLZPART's spline path buu (SPLINE.ASM:7-8 INCLUDE 'rata.inc'): rows
+    of 8 dw (tx, ty, dis, kx, ky, kz, ls_kx, ls_ky; RATA.INC:7), kkk = 100
+    and REPT 100 of the last row, as big-endian s16 (the same values as the
+    C++ version's PLZ_Data.cpp buu, checked 2026-12-06)."""
+    import re
+    rows, rept = [], None
+    for line in open(os.path.join(ROOT, src), encoding='latin1'):
+        line = line.split(';')[0].strip()
+        if not line:
+            continue
+        m = re.match(r'(?i)rept\s+(\d+)', line)
+        if m:
+            rept = (int(m.group(1)), [])
+            continue
+        if line.lower() == 'endm':
+            rows += rept[1] * rept[0]
+            rept = None
+            continue
+        m = re.match(r'(?i)dw\s+(.*)', line)
+        if m:
+            row = [int(eval(v.strip(), {'kkk': 100})) for v in m.group(1).split(',')]
+            assert len(row) == 8, (name, row)
+            (rept[1] if rept else rows).append(row)
+    assert len(rows) == 136, (name, len(rows))
+    print(f'{name}: {len(rows)} rows')
+    return struct.pack('>%dh' % (8 * len(rows)), *[v for r in rows for v in r]), 0, None
+
+
+def plz_kuva(name):
+    """PLZPART's cube texture, made as PLZFILL.C initvect does (:28-31
+    sini[a] = (int)(sin(a / 1024.0 * M_PI * 4) * 127), C truncation; no
+    value is near an integer except the exact 0 / +-127, checked
+    2026-12-06): kuva1[y][x] = sini[(y * 4 + sini[x * 2]) & 511] / 4 + 32
+    for y < 64 (:57-62; kuva2, kuva3 are the same + 64, + 128), then the
+    128 rows of dist1, one byte each as every x is the same (:64-65
+    dist1[y][x] = sini[y * 8] / 3, as a char)."""
+    import math
+    def tdiv(a, b):                     # C division (toward zero)
+        q = abs(a) // abs(b)
+        return q if (a < 0) == (b < 0) else -q
+    sini = [int(math.sin(a / 1024.0 * math.pi * 4) * 127) for a in range(1524)]
+    out = bytearray()
+    for y in range(64):
+        for x in range(256):
+            out.append(tdiv(sini[(y * 4 + sini[x * 2]) & 511], 4) + 32)
+    for y in range(128):
+        out.append(tdiv(sini[y * 8], 3) & 255)
+    print(f'{name}: 256x64 + 128')
+    return bytes(out), 0, None
+
+
+def be_words_of_bytes(name, srcs, count):
+    """`db` bytes of an include file read as little-endian words (as the
+    original's `int far sinit[]` over them), as big-endian s16."""
+    data = inc_bytes(srcs)
+    assert len(data) >= 2 * count, (name, len(data))
+    print(f'{name}: {count} words')
+    return struct.pack('>%dh' % count, *struct.unpack('<%dh' % count, bytes(data[:2 * count]))), 0, None
+
+
+def raw_bytes(name, srcs, count):
+    """`db` bytes of include files as they are."""
+    data = inc_bytes(srcs)
+    assert len(data) == count, (name, len(data))
+    print(f'{name}: {count} bytes')
+    return bytes(data), 0, None
+
+
+def c_array(name, src, count):
+    """A C initializer { a, b, ... } (e.g. PLZPART/PTAU.PRE) as bytes."""
+    import re
+    vals = [int(v) for v in re.findall(r'-?\d+', open(os.path.join(ROOT, src), encoding='latin1').read())]
+    assert len(vals) == count, (name, len(vals))
+    print(f'{name}: {count} bytes')
+    return bytes(v & 255 for v in vals), 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
@@ -286,6 +365,18 @@ entries = [
     le_words('lensex2', 'assets/lens/LENS.EX2', 6860 // 2),
     le_words('lensex3', 'assets/lens/LENS.EX3', 1538 // 2),
     le_words('lensexp', 'assets/lens/LENS.EXP', 18864 // 2),
+    # 29..36 sh/part_plz.c: reference/SecondReality/PLZPART (PLZPART.EXE:
+    # ASMYT.ASM psini / lsini4 / lsini16, PLZ.C ptau, INCLUDE.ASM sinit,
+    # SPLINE.ASM buu / splinecoef). The same values as the C++ version's
+    # Parts/PLZ/PLZ_Data.cpp (checked 2026-12-06).
+    raw_bytes('plzpsini', ['assets/plz/PSINI.INC'], 16384),
+    inc_words('plzlsini4', 'assets/plz/LSINI4.INC', 8192),
+    inc_words('plzlsini16', 'assets/plz/LSINI16.INC', 8192),
+    c_array('plzptau', 'assets/plz/PTAU.PRE', 129),
+    be_words_of_bytes('plzsinit', ['assets/plz/SINIT.INC'], 1287),
+    inc_words('plzspline', 'assets/plz/SPLINE.INC', 1024),
+    plz_rata('plzbuu', 'assets/plz/RATA.INC'),
+    plz_kuva('plzkuva'),
 ]
 
 head = 8 + 12 * len(entries)
