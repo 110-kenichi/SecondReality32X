@@ -53,6 +53,8 @@ make B=build/p0 DEFS=-DSTART_PART=0 -j8                    # ALKU から
 make B=build/p0prof DEFS="-DSTART_PART=0 -DPART_PROF" -j8
 make B=build/p2 DEFS=-DSTART_PART=2 -j8                    # PAM から
 make B=build/p2prof DEFS="-DSTART_PART=2 -DPART_PROF" -j8
+make B=build/p9 DEFS=-DSTART_PART=9 -j8                    # LNS&ZOOM から
+make B=build/p9prof DEFS="-DSTART_PART=9 -DPART_PROF" -j8
 make B=build/test DEFS=-DTESTPAT -j8                       # テスト画面 (README)
 ```
 
@@ -98,7 +100,8 @@ PAM (`sh/part_pam.c`): 1 行目 D 最後のフレームの展開時間、X そ�
 | RAYSCRL | 済み。消し残りは解消 (ユーザー確認 2026-12-05)。剣の柄が最大の場面の重さを直し、実機 X 9982 (場面) / 10480 (パートの終わり)、F 0、T 2394。2026-12-06 実機で確認済み |
 | PAM | 済み・実機確認済み (2026-12-06、`build/p2` / `build/p2prof`) |
 | ALKU | 済み・実機確認済み (2026-12-06、`build/p0`)。イントロの文字が止まっている間に一瞬黒くなっていたのは、もう一方のバッファに文字が無かったため。両方のバッファに描いて解消 (7c600e3)。背景は原作どおりラインテーブルでスクロールし (原作の表示開始位置の移動)、毎ステップは文字の行だけ書き直す (実機で描き直しが最大 19000 カウントかかったため、2026-12-06)。実機 (2026-12-06、`build/p0prof`): R 2600、X 6600、S 0 (1 VBlank に収まる)。計測 `build/p0prof`: R 描画、X その最大、A 窓の位置、S 最後のフリップと違うバッファが表示された VBlank 数 |
-| LNS&ZOOM 以降 | 未着手 |
+| LNS&ZOOM | 移植済み・実機未確認 (2026-12-06、`build/p9` / `build/p9prof`)。PC 上で原作 (レンズ) と C++ 版 rotateC (回転) と毎フレーム一致を確認。計測 `build/p9prof`: D 描画、X その最大、F/U ミキサー |
+| PLZPART 以降 | 未着手 |
 
 ### 最近の変更 (新しい順)
 
@@ -132,7 +135,8 @@ move) と毎フレーム画面を比べて確かめた (スレーブの取る単
 
 ## 6. 次にやること
 
-1. LNS&ZOOM / PLZPART / 3DSINFLD … (`docs/parts.md` の順)。
+1. LNS&ZOOM の実機確認 (`build/p9`、`build/p9prof` の D X)。
+2. PLZPART / 3DSINFLD … (`docs/parts.md` の順)。
 
 未解決 (2026-12-06、ユーザー報告): 実機で、高音で長く伸びるシンセストリングス
 (MUSIC0 の HiStrings、ステップ 3.8〜5.0) のループ点あたりでプツプツ鳴る。ALKU と ENDSCRL で

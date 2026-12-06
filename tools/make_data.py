@@ -212,6 +212,20 @@ def le_words(name, src, count):
     return struct.pack('>%dh' % count, *struct.unpack('<%dh' % count, data)), 0, None
 
 
+def lens_picture(name, exb, final):
+    """LNS&ZOOM: LENS.EXB's palette (768 bytes at 16, 0..63) and the release
+    picture (64000 bytes). LENS.EXB's own picture is an earlier one (no
+    pentagram on the forehead); LENSPIC.FINAL is the release picture, the
+    same bytes as the C++ version's Parts/LENS/LENS_MAIN_Data.cpp
+    lensexbBase from 784 (checked 2026-12-06; 2058 pixels differ from
+    LENS.EXB, x 129..211, y 33..91)."""
+    e = open(os.path.join(ROOT, exb), 'rb').read()
+    pic = open(os.path.join(ROOT, final), 'rb').read()
+    assert len(e) == 64784 and len(pic) == 64000, (name, len(e), len(pic))
+    print(f'{name}: palette + 320x200')
+    return e[16:784] + pic, 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
@@ -262,6 +276,16 @@ entries = [
     # ALKU.EXE; INCLUDE.ASM hzpic and font)
     alku_picture('alkupic', ['assets/alku/HOI.IN0', 'assets/alku/HOI.IN1']),
     alku_font('alkufont', 'assets/alku/FONA.INC'),
+    # 23..28 sh/part_lens.c: reference/SecondReality/LENS (MAIN.C + ASM.ASM =
+    # LNS&ZOOM.EXE; DOOBJS.BAT links LENS.EX0..EX4, EXP, EXB). The tables and
+    # the path are the same bytes as the C++ version's LENS_MAIN_Data.cpp
+    # (checked 2026-12-06). LENS.EX4 (dorow3) is not used (sh/part_lens.c).
+    lens_picture('lenspic', 'assets/lens/LENS.EXB', 'assets/lens/LENSPIC.FINAL'),
+    raw_file('lensex0', 'assets/lens/LENS.EX0', 215),
+    le_words('lensex1', 'assets/lens/LENS.EX1', 19588 // 2),
+    le_words('lensex2', 'assets/lens/LENS.EX2', 6860 // 2),
+    le_words('lensex3', 'assets/lens/LENS.EX3', 1538 // 2),
+    le_words('lensexp', 'assets/lens/LENS.EXP', 18864 // 2),
 ]
 
 head = 8 + 12 * len(entries)

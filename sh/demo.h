@@ -48,6 +48,9 @@ void demo_music(u32 song, u32 order);
 /* 320x200 8bpp picture (tools/make_data.py) into the back buffer */
 void demo_draw_picture(const u8 *pixels);
 
+void lens_init(void);
+int lens_frame(u32 steps70);
+void lens_slave(u32 kind, u32 a, const void *b, u32 seq);   /* slave SH2 job */
 void alku_init(void);
 int alku_frame(u32 steps70);
 void pam_init(void);
