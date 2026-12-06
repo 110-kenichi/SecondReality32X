@@ -37,7 +37,7 @@ void s_main(void)
             else if (kind == JOB_RAY_SCR || kind == JOB_RAY_REPLAY ||
                      kind == JOB_RAY_MARK)
                 rayscrl_slave(kind, a, b, j);
-            else if (kind == JOB_LENS_ROT)
+            else if (kind == JOB_LENS)
                 lens_slave(kind, a, b, j);
             sh->s_job_ticks = (u16)(frt_read() - t0);
             sh->s_job_mix = mixer_ticks_sum - m0;  /* of it, the mixer */

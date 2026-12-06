@@ -33,9 +33,16 @@
  *   - part 1 writes picture pixels only (each pixel once, and the screen
  *     starts at 0, so a lost byte write of 0 changes nothing, AGENTS.md).
  *     The steps of a call are done again on the other buffer at the next
- *     call (from a copy of the wipe state). The 480 steps reach every
+ *     call: a buffer gets the last call's steps and this call's, from the
+ *     wipe state it was drawn to (w1, w2). The 480 steps reach every
  *     pixel (worked out 2026-12-06 with the original's 16-bit ints), so
- *     after part 1 both buffers hold the picture.
+ *     after part 1 both buffers hold the picture. Every write is pixel =
+ *     picture at the same place, so the order of the writes does not
+ *     matter: rows are done one by one (all steps of a row), a write to
+ *     the pixel just written is left out (a step moves less than a pixel:
+ *     ff1a, ff2a are 16..56 of 64), and the rows are shared by the two
+ *     SH2s. (2026-12-06 hardware, steps first then rows on the master
+ *     alone: X 19000.)
  *   - part 2: the original draws the lens (dorow lens1, dorow2 lens2 and
  *     lens3, ASM.ASM:13-170) and dorow3 (lens4) puts back the pixels the
  *     lens of the frame before covered. Worked out 2026-12-06 (Python, the
@@ -45,7 +52,12 @@
  *     back the rows of its old lens (picture bytes 16..139 of each lens
  *     row; the lens writes 19..135, counted from LENS.EX1..3) and then the
  *     lens; lens4 is not needed. (With 3 steps the original left pieces of
- *     old lenses; here only when a call has 3 or more steps.)
+ *     old lenses; here only when a call has 3 or more steps.) Both are
+ *     shared by the two SH2s: the restore by pairs of rows, then (a second
+ *     job, after all of the restore) the lens by drawlens's pairs of rows
+ *     y, hig - 1 - y. No pixel is written by two pairs (LENS.EX1..3
+ *     counted 2026-12-06: 58 pairs, 9451 pixels, none shared), so the
+ *     order of the pairs does not matter.
  *   - part 3: the 100 rows are stored once and each shown on two lines
  *     (the line table, as the original's 4 x 400-line rows); written as
  *     32-bit words, rows shared by the master and the slave (sh/split.h).
@@ -109,15 +121,27 @@ static u8 palette[768];
 
 static int phase, armed, steps_first, flip_pending, pal_pending;
 static int frame, uframe;
-static s16 ff1[200], ff2[200], ff1a[200], ff2a[200];    /* firfade */
-static s16 gf1[200], gf2[200];          /* state before the last call's steps */
+static s16 ff1a[200], ff2a[200];        /* firfade steps (MAIN.C:96-103) */
+static s16 w1[200], w2[200];            /* the back buffer's wipe state */
 static int g_n;                         /* steps of the last call */
+static int w_cnt;                       /* steps for the back buffer */
 static int bb;                          /* back buffer index */
 static int lens_u[2];                   /* a buffer's lens: u of its top row */
 #define NO_LENS (-1000000)
 
+/* the jobs (lens_slave's a) */
+enum { J_WIPE, J_RESTORE, J_LENS, J_ROT };
+#define WIPE_ROWS     10                /* rows a wipe unit */
+#define WIPE_UNITS    (200 / WIPE_ROWS)
+
+/* a lens job: the old lens's top row, the new lens's two row bases */
+static struct {
+    s32 old_u, u1, u2;
+} lj;
+
 /* rotate's per-frame data, read by the slave too (written before
- * split_post, which purges the master's cache; the slave purges its own) */
+ * split_post, which purges the master's cache; the slave purges its own;
+ * the same for lj, w1, w2 and w_cnt) */
 static struct {
     const u8 *src;
     s32 x, y, xadd, yadd;
@@ -139,13 +163,16 @@ static void dac_set(const u8 *p, int first, int n)   /* setpalarea */
     pal_pending = 1;
 }
 
-/* fade2 row x (MAIN.C:363-372) into colours 64..255 */
+/* fade2 row x (MAIN.C:363-372) into colours 64..255. n / 31 as
+ * n * 2115 >> 16: the same for n = 0..63 * 31 (all checked 2026-12-06) */
 static void pal_fade2(int x)
 {
     static u8 p[192 * 3];
-    for (int y = 64 * 3; y < 256 * 3; y++) {
-        int a = y % (64 * 3);
-        p[y - 64 * 3] = (u8)(palette[y] - palette[a] * (31 - x) / 31);
+    u32 m = (u32)(31 - x) * 2115;
+    for (int y = 64 * 3, a = 0; y < 256 * 3; y++) {
+        p[y - 64 * 3] = (u8)(palette[y] - ((palette[a] * m) >> 16));
+        if (++a == 64 * 3)                  /* a = y % (64 * 3) */
+            a = 0;
     }
     dac_set(p, 64, 192);
 }
@@ -158,7 +185,10 @@ static void pal_fade(int x)
     for (int y = 0; y < 64 * 3; y++) {
         int a;
         if (x < 64) {
-            a = (palette[y] * (63 - x) + x * 63) / 63;
+            /* (palette * (63 - x) + x * 63) / 63 = x + palette * (63 - x)
+             * / 63; n / 63 as n * 2081 >> 17, the same for n = 0..63 * 63
+             * (all checked 2026-12-06) */
+            a = x + (int)(((u32)palette[y] * (u32)(63 - x) * 2081) >> 17);
         } else {
             a = palette[y] + (15 - (x - 64)) * 5;
             if (a > 63)
@@ -171,21 +201,26 @@ static void pal_fade(int x)
 
 /* ---- part 1: the wipe (MAIN.C:107-131) ---- */
 
-static void wipe_steps(s16 *f1, s16 *f2, int n)
+/* w_cnt steps of one wipe line of row y from f with step a */
+static RAMCODE void wipe_line(int o, s16 f, s16 a, int n)
 {
     volatile u8 *fb = IMG_LINE(0);
-    for (int c = 0; c < n; c++) {
-        int o = 0;
-        for (int y = 0; y < 200; y++, o += 320) {
-            int p1 = o + (f1[y] >> 6), p2 = o + (f2[y] >> 6);
-            /* pixel offsets outside the screen: off the original's page */
-            if (p1 >= 0 && p1 < 64000)
-                fb[p1] = back[p1];
-            if (p2 >= 0 && p2 < 64000)
-                fb[p2] = back[p2];
-            f1[y] = (s16)(f1[y] + ff1a[y]);     /* 16-bit int, as the */
-            f2[y] = (s16)(f2[y] + ff2a[y]);     /* original's */
-        }
+    int last = -1;
+    while (n--) {
+        int p = o + (f >> 6);
+        /* pixel offsets outside the screen: off the original's page */
+        if (p != last && p >= 0 && p < 64000)
+            fb[p] = back[p];
+        last = p;
+        f = (s16)(f + a);                   /* 16-bit int, as the original's */
+    }
+}
+
+static RAMCODE void wipe_unit(u32 u)
+{
+    for (int y = (int)u * WIPE_ROWS; y < ((int)u + 1) * WIPE_ROWS; y++) {
+        wipe_line(y * 320, w1[y], ff1a[y], w_cnt);
+        wipe_line(y * 320, w2[y], ff2a[y], w_cnt);
     }
 }
 
@@ -221,12 +256,12 @@ static RAMCODE void dorow2(const s16 *t, u32 u, int y, u32 m)
     }
 }
 
-/* the picture back where a lens with top row u was */
-static void lens_restore(int u)
+/* the picture back where the old lens (top row lj.old_u) had its rows
+ * 2r, 2r + 1 */
+static RAMCODE void restore_unit(u32 r)
 {
-    if (u == NO_LENS)
-        return;
-    for (int r = 0; r < lenshig; r++, u += 320) {
+    for (int k = 2 * (int)r; k < 2 * (int)r + 2 && k < lenshig; k++) {
+        s32 u = lj.old_u + k * 320;
         if (u < 0 || u > 64000)             /* not drawn (MAIN.C:65, 73) */
             continue;
         int a = (u + LENS_R0) & ~3, e = u + LENS_R1;
@@ -239,24 +274,21 @@ static void lens_restore(int u)
     }
 }
 
-static void drawlens(int x0, int y0)        /* MAIN.C:56-80, lens4 left out */
+/* drawlens (MAIN.C:56-80, lens4 left out), its loop pass y: rows y and
+ * lenshig - 1 - y; u1, u2 as the original's before the loop */
+static RAMCODE void lens_unit(u32 y)
 {
-    s32 u1 = (x0 - lensxs) + (s32)(y0 - lensys) * 320;
-    s32 u2 = (x0 - lensxs) + (s32)(y0 + lensys - 1) * 320;
-    int ys = lenshig / 2, ye = lenshig - 1;
-    for (int y = 0; y < ys; y++) {
-        if (u1 >= 0 && u1 <= 64000) {
-            dorow(lens1, (u32)u1, y, 0x40);
-            dorow2(lens2, (u32)u1, y, 0x80);
-            dorow2(lens3, (u32)u1, y, 0xC0);
-        }
-        u1 += 320;
-        if (u2 >= 0 && u2 <= 64000) {
-            dorow(lens1, (u32)u2, ye - y, 0x40);
-            dorow2(lens2, (u32)u2, ye - y, 0x80);
-            dorow2(lens3, (u32)u2, ye - y, 0xC0);
-        }
-        u2 -= 320;
+    s32 u1 = lj.u1 + (s32)y * 320, u2 = lj.u2 - (s32)y * 320;
+    int ye = lenshig - 1;
+    if (u1 >= 0 && u1 <= 64000) {
+        dorow(lens1, (u32)u1, (int)y, 0x40);
+        dorow2(lens2, (u32)u1, (int)y, 0x80);
+        dorow2(lens3, (u32)u1, (int)y, 0xC0);
+    }
+    if (u2 >= 0 && u2 <= 64000) {
+        dorow(lens1, (u32)u2, ye - (int)y, 0x40);
+        dorow2(lens2, (u32)u2, ye - (int)y, 0x80);
+        dorow2(lens3, (u32)u2, ye - (int)y, 0xC0);
     }
 }
 
@@ -277,12 +309,33 @@ static RAMCODE void rot_row(u32 r)
     }
 }
 
+static u32 job_units(u32 j)
+{
+    return j == J_WIPE ? WIPE_UNITS : j == J_RESTORE ? (u32)(lenshig + 1) / 2
+         : j == J_LENS ? (u32)lenshig / 2 : ZOOMYW;
+}
+
+static void (*const job_fn[4])(u32) = {
+    wipe_unit, restore_unit, lens_unit, rot_row
+};
+
 RAMCODE void lens_slave(u32 kind, u32 a, const void *b, u32 seq)
 {
-    (void)kind; (void)a; (void)b;
+    (void)kind; (void)b;
     u32 tag = SPLIT_SLAVE_TAG(seq);
-    cache_purge();              /* rot and rotpic as the master wrote them */
-    SPLIT(1, tag, ZOOMYW, rot_row(u), );
+    cache_purge();              /* the job's data as the master wrote it */
+    void (*fn)(u32) = job_fn[a];
+    SPLIT(1, tag, job_units(a), fn(u), );
+}
+
+/* master: job j over both SH2s, back when all of it is done */
+static void run_job(u32 j)
+{
+    u32 n = job_units(j);
+    void (*fn)(u32) = job_fn[j];
+    split_post(JOB_LENS, j, 0, n);
+    u32 w = SPLIT(0, 0, n, fn(u), );
+    SPLIT_REST(w, n, fn(u));
 }
 
 static void rotate(int x, int y, int xa, int ya)
@@ -319,9 +372,7 @@ static void rotate(int x, int y, int xa, int ya)
     rot.x = xpos;
     rot.y = ypos;
     rot.src = src;
-    split_post(JOB_LENS_ROT, 0, 0, ZOOMYW);
-    u32 w = SPLIT(0, 0, ZOOMYW, rot_row(u), );
-    SPLIT_REST(w, ZOOMYW, rot_row(u));
+    run_job(J_ROT);
 }
 
 /* inittwk on both buffers: colour 0, each row r on lines 2r and 2r + 1 */
@@ -386,7 +437,7 @@ void lens_init(void)
     for (int b = 0; b < 200; b++) {         /* :96-103 */
         ff1a[b] = (s16)((19 + b / 5 + 4) & ~7);
         ff2a[b] = (s16)((-(19 + (199 - b) / 5 + 4)) & ~7);
-        ff1[b] = ff2[b] = (s16)(170 * 64 + (100 - b) * 50);
+        w1[b] = w2[b] = (s16)(170 * 64 + (100 - b) * 50);
     }
 
     /* setvmode(13h): both buffers 0, the DAC black (:330-332); then the
@@ -416,6 +467,22 @@ static int want_flip;
 static void flip(void)                      /* at the end of the call */
 {
     want_flip = 1;
+}
+
+/* the last call's g_n steps and this call's n on the back buffer, from its
+ * state w1, w2; then w1, w2 = the state the other buffer is drawn to */
+static void wipe(int n)
+{
+    if (!g_n && !n)
+        return;
+    w_cnt = g_n + n;
+    run_job(J_WIPE);
+    for (int y = 0; y < 200; y++) {
+        w1[y] = (s16)(w1[y] + g_n * ff1a[y]);
+        w2[y] = (s16)(w2[y] + g_n * ff2a[y]);
+    }
+    g_n = n;
+    flip();
 }
 
 int lens_frame(u32 s)
@@ -454,17 +521,7 @@ int lens_frame(u32 s)
         for (u32 k = 0; k < s; k++, frame++)
             if (frame < 80)
                 n += 6;
-        if (g_n)                            /* the last call's on this buffer */
-            wipe_steps(gf1, gf2, g_n);
-        for (int y = 0; y < 200; y++) {
-            gf1[y] = ff1[y];
-            gf2[y] = ff2[y];
-        }
-        if (n)
-            wipe_steps(ff1, ff2, n);
-        if (g_n || n)
-            flip();
-        g_n = n;
+        wipe(n);
         if (frame >= 300) {
             phase = P2_WAIT;
             armed = 0;
@@ -472,11 +529,7 @@ int lens_frame(u32 s)
         break;
     }
     case P2_WAIT:                           /* :380-381 */
-        if (g_n) {                          /* (none left after frame 80) */
-            wipe_steps(gf1, gf2, g_n);
-            g_n = 0;
-            flip();
-        }
+        wipe(0);                            /* (none left after frame 80) */
         if (!demo_musplus_reached(&armed, -21))
             return 0;
         phase = P2;                         /* dis_waitb */
@@ -498,10 +551,15 @@ int lens_frame(u32 s)
             int a = (uframe - 32) / 2;
             pal_fade2(a < 0 ? 0 : a);
         }
-        lens_restore(lens_u[bb]);
+        if (lens_u[bb] != NO_LENS) {
+            lj.old_u = lens_u[bb];
+            run_job(J_RESTORE);
+        }
         {
             int x = path1[frame * 2], y = path1[frame * 2 + 1];
-            drawlens(x, y);
+            lj.u1 = (x - lensxs) + (s32)(y - lensys) * 320;
+            lj.u2 = (x - lensxs) + (s32)(y + lensys - 1) * 320;
+            run_job(J_LENS);
             lens_u[bb] = (x - lensxs) + (y - lensys) * 320;
         }
         flip();
@@ -513,13 +571,13 @@ int lens_frame(u32 s)
         /* part3 :189-201: rotpic (:374-382, done here, after part 2 is
          * over the tables), rotpic90 over back; inittwk */
         rotpic = (u8 *)part_work + 65536;
-        for (int x = 0; x < 256; x++)
-            for (int y = 0; y < 256; y++) {
-                int a = y * 10 / 11 - 36 / 2;
-                if (a < 0 || a > 199)
-                    a = 0;
+        for (int y = 0; y < 256; y++) {
+            int a = y * 10 / 11 - 36 / 2;
+            if (a < 0 || a > 199)
+                a = 0;
+            for (int x = 0; x < 256; x++)
                 rotpic[x + y * 256] = back[x + 32 + a * 320];
-            }
+        }
         rotpic90 = back;
         for (int x = 0; x < 256; x++)
             for (int y = 0; y < 256; y++)
