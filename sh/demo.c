@@ -17,6 +17,7 @@
 int test_main(void);
 
 static const part_def parts[PART_COUNT] = {
+    [PART_ALKU]    = { "ALKU",    alku_init,    alku_frame },
     [PART_PAM]     = { "PAM",     pam_init,     pam_frame },
     [PART_BEGLOGO] = { "BEGLOGO", beglogo_init, beglogo_frame },
     [PART_TUNNELI]  = { "TUNNELI",  tunneli_init,  tunneli_frame },
@@ -66,6 +67,26 @@ int demo_musplus(void)
     }
     dx = bx;                                 /* @@1e */
     return dx < 32 ? dx : -32;
+}
+
+/* DIS dis_sync(): DIS/DISINT.ASM:428-463 sync_10 (INDEMO): the part
+ * number of the entry before the first one whose order:row is >= the
+ * position. A threshold on the position, so "dis_sync() >= n" is already
+ * "reached or passed" (AGENTS.md). Before the first entry (position 0)
+ * the original reads the word before the table: 0 here. */
+int demo_sync(void)
+{
+    static const u16 tab[][2] = {
+        { 0x0000, 0 }, { 0x0200, 1 }, { 0x0300, 2 }, { 0x032f, 3 },
+        { 0x042f, 4 }, { 0x052f, 5 }, { 0x062f, 6 }, { 0x072f, 7 },
+        { 0x082f, 8 }, { 0x0900, 9 }, { 0x0d00, 10 }, { 0x3d00, 1 },
+        { 0x3f00, 2 }, { 0x4100, 3 }, { 0x4200, 4 },
+    };
+    u32 dx = demo_mus_pos();
+    for (u32 i = 0; i < sizeof tab / sizeof tab[0]; i++)
+        if (dx <= tab[i][0])
+            return i ? tab[i - 1][1] : 0;
+    return tab[sizeof tab / sizeof tab[0] - 1][1];
 }
 
 /* "reached or passed" (AGENTS.md), as the A1200 port's dis_mus_reached:

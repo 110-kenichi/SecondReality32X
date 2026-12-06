@@ -49,12 +49,14 @@ make B=build/p12 DEFS=-DSTART_PART=12 -j8                  # RAYSCRL から始�
 make B=build/p12prof DEFS="-DSTART_PART=12 -DPART_PROF" -j8   # 同、計測表示つき
 make B=build/p8  DEFS=-DSTART_PART=8 -j8                   # MNTSCRL から
 make B=build/p8prof  DEFS="-DSTART_PART=8 -DPART_PROF" -j8
+make B=build/p0 DEFS=-DSTART_PART=0 -j8                    # ALKU から
+make B=build/p0prof DEFS="-DSTART_PART=0 -DPART_PROF" -j8
 make B=build/p2 DEFS=-DSTART_PART=2 -j8                    # PAM から
 make B=build/p2prof DEFS="-DSTART_PART=2 -DPART_PROF" -j8
 make B=build/test DEFS=-DTESTPAT -j8                       # テスト画面 (README)
 ```
 
-- パート番号は `common/parts.h` (例 2 PAM、5 TUNNELI、8 MNTSCRL、11 MINVBALL、12 RAYSCRL、
+- パート番号は `common/parts.h` (例 0 ALKU、2 PAM、5 TUNNELI、8 MNTSCRL、11 MINVBALL、12 RAYSCRL、
   16 ENDLOGO、17 ENDSCRL)。
 - DEFS は依存関係に入らないので、DEFS ごとに別の `B=` を使う (または `make clean`)。
 - エミュレータ: ares v148 (`D:\OpenCode\tools\ares\ares-v148\ares.exe`)。
@@ -95,7 +97,8 @@ PAM (`sh/part_pam.c`): 1 行目 D 最後のフレームの展開時間、X そ�
 | MNTSCRL | 済み。2026-12-05 実機で毎フレーム・音も問題なし。ミキサーを変えた (下) 後も 2026-12-06 実機で確認済み |
 | RAYSCRL | 済み。消し残りは解消 (ユーザー確認 2026-12-05)。剣の柄が最大の場面の重さを直し、実機 X 9982 (場面) / 10480 (パートの終わり)、F 0、T 2394。2026-12-06 実機で確認済み |
 | PAM | 済み・実機確認済み (2026-12-06、`build/p2` / `build/p2prof`) |
-| ALKU 以降 | 未着手 |
+| ALKU | 済み (2026-12-06)。ares で確認、**実機未確認** (`build/p0`、計測 `build/p0prof`) |
+| LNS&ZOOM 以降 | 未着手 |
 
 ### 最近の変更 (新しい順)
 
@@ -127,7 +130,8 @@ move) と毎フレーム画面を比べて確かめた (スレーブの取る単
 
 ## 6. 次にやること
 
-1. ALKU (移植の前に Amiga 版 `src/m2/parts/alku.c` を読む)、その後 LNS&ZOOM / PLZPART / 3DSINFLD … (`docs/parts.md` の順)。
+1. ALKU の実機確認 (`build/p0`。`build/p0prof` の左上 R 最後の描画、X その最大)。
+2. LNS&ZOOM / PLZPART / 3DSINFLD … (`docs/parts.md` の順)。
 
 既知の小さな点: MNTSCRL で背景 + 値がちょうど 128 になる画素が 1 つあり得る
 (色番号の折り返し)。目に見える問題は報告されていないので変えていない。

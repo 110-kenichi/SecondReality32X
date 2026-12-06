@@ -38,12 +38,18 @@ void demo_dac_upload(void);
 int demo_musplus(void);
 int demo_musplus_reached(int *armed, int lo);
 
+/* DIS dis_sync() (DIS/DISINT.ASM sync_10): the part number for the music
+ * position (a threshold, so ">= n" is "reached or passed") */
+int demo_sync(void);
+
 /* U2.ASM restartmus: the 68000 starts module song (0/1) at order */
 void demo_music(u32 song, u32 order);
 
 /* 320x200 8bpp picture (tools/make_data.py) into the back buffer */
 void demo_draw_picture(const u8 *pixels);
 
+void alku_init(void);
+int alku_frame(u32 steps70);
 void pam_init(void);
 int pam_frame(u32 steps70);
 void beglogo_init(void);

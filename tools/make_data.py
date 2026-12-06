@@ -148,6 +148,46 @@ def inc_words(name, src, count):
     return struct.pack('>%dh' % count, *words), 0, None
 
 
+def inc_bytes(srcs):
+    """`db` / `dw` lines of assembler include files, in order, as bytes
+    (dw little-endian, as TASM)."""
+    import re
+    out = bytearray()
+    for src in srcs:
+        for line in open(os.path.join(ROOT, src), encoding='latin1'):
+            line = line.split(';')[0].strip()
+            m = re.match(r'(?i)(db|dw)\s+(.*)', line)
+            if not m:
+                continue
+            vals = [int(v) for v in re.split(r'[,\s]+', m.group(2)) if v]
+            if m.group(1).lower() == 'db':
+                out += bytes(v & 255 for v in vals)
+            else:
+                for v in vals:
+                    out += bytes((v & 255, (v >> 8) & 255))
+    return out
+
+
+def alku_picture(name, srcs):
+    """ALKU's hzpic (INCLUDE.ASM:8-12 links HOI.IN0 + HOI.IN1, not HOI.U,
+    whose palette differs in 9 bytes): palette (+16, 768 bytes 0..63), then
+    the 150 rows of 640 pixels that MAIN.C outline() reads (+784, rows
+    0..74 then 75..149, ASMYT.ASM:58-104)."""
+    data = inc_bytes(srcs)
+    assert len(data) >= 784 + 150 * 640, (name, len(data))
+    print(f'{name}: palette + 640x150')
+    return bytes(data[16:784] + data[784:784 + 150 * 640]), 0, None
+
+
+def alku_font(name, src):
+    """ALKU's font (INCLUDE.ASM:15-17 FONA.INC): 30 rows of 1500 bytes,
+    values 0..3 (MAIN.C:169-182 turns them into 0x40, 0x80, 0xC0)."""
+    data = inc_bytes([src])
+    assert len(data) == 30 * 1500 + 1, (name, len(data))   # one byte more
+    print(f'{name}: 1500x30')
+    return bytes(data[:30 * 1500]), 0, None
+
+
 def clx_part(name, src, pal_at, pix_at, pal_len, pix_len):
     """Parts of a .CLX / .SCI picture (READ2.PAS:110-121: palette at +10,
     pixels at +778): the palette (if pal_at) then the pixels, so the pixels
@@ -218,6 +258,10 @@ entries = [
     # pam_memblock starts with the same bytes.
     raw_file('pamani', 'assets/pam/OUT.ANI', 324625),
     raw_file('pampal', 'assets/pam/PAL.PAL', 768),
+    # 21, 22 sh/part_alku.c: reference/SecondReality/ALKU (MAIN.C =
+    # ALKU.EXE; INCLUDE.ASM hzpic and font)
+    alku_picture('alkupic', ['assets/alku/HOI.IN0', 'assets/alku/HOI.IN1']),
+    alku_font('alkufont', 'assets/alku/FONA.INC'),
 ]
 
 head = 8 + 12 * len(entries)
