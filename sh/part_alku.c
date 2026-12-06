@@ -95,6 +95,7 @@ static int lc;                          /* state machine position */
 static int dirty, text_on, pal_new, flip_pending, done;
 #ifdef PART_PROF
 static u16 t_ren, t_ren_max;
+static u32 n_spur;          /* VBlanks showing the buffer no flip chose */
 #endif
 
 /* MAIN.C:40 (0x8F three times: the last one wins in the scan) */
@@ -449,6 +450,7 @@ void alku_init(void)
     pal_new = flip_pending = done = 0;
 #ifdef PART_PROF
     t_ren_max = 0;
+    n_spur = 0;
 #endif
 }
 
@@ -458,6 +460,10 @@ int alku_frame(u32 steps70)
         video_flip_wait();
         flip_pending = 0;
     }
+#ifdef PART_PROF
+    if (!flip_pending && video_fs_mismatch())
+        n_spur++;
+#endif
     if (steps70 > 8)                        /* catch-up cap (AGENTS.md) */
         steps70 = 8;
     for (u32 s = 0; s < steps70 && !done; s++) {
@@ -503,6 +509,7 @@ int alku_frame(u32 steps70)
         q = text_str(q, "R"); q = text_udec(q, t_ren, 5);
         q = text_str(q, " X"); q = text_udec(q, t_ren_max, 5);
         q = text_str(q, " A"); q = text_udec(q, (u32)disp_a, 3);
+        q = text_str(q, " S"); q = text_udec(q, n_spur, 3);
         text_draw(4, 2, buf);
 #endif
         video_flip_request();

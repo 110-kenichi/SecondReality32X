@@ -30,6 +30,12 @@ void video_flip_wait(void)
     cur_fs ^= 1;
 }
 
+/* measurement: the displayed buffer is not the one the last flip chose */
+int video_fs_mismatch(void)
+{
+    return (MARS_VDP_FBCTL & MARS_VDP_FS) != cur_fs;
+}
+
 void video_init(void)
 {
     while (!(MARS_SYS_INTMSK & MARS_SH2_ACCESS_VDP)) ;
