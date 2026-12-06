@@ -109,9 +109,9 @@ static u16 tick_samples(void)
 }
 
 /* Advance the model of the mixer's sample position by n samples. Same
- * integer steps as the mixer (sh/mixer.c) and the A1200 mixer (audio.c
- * mix_range): per sample pos += step; when pos >= end << 16 a looping
- * sample restarts at loop_start << 16, any other sample stops (ended). */
+ * integer steps as the mixer (sh/mixer.c): per sample pos += step; when
+ * pos >= end << 16 a looping sample goes back by the loop's length (the
+ * fraction kept, C++ st3play WRAP_LOOP), any other sample stops (ended). */
 static void voice_advance(MixVoice *v, u32 n)
 {
     if (!v->active || !n)
@@ -133,12 +133,9 @@ static void voice_advance(MixVoice *v, u32 n)
         v->pos = 0;
         return;
     }
-    /* first wrap after k0 samples, then every k samples from loop_start */
-    u32 k0 = (left + v->step - 1) / v->step;
+    /* past the end by adv - left: that much into the loop, modulo its length */
     u32 span = end - (v->loop_start << 16);
-    u32 k = (span + v->step - 1) / v->step;
-    n = (n - k0) % k;
-    v->pos = (v->loop_start << 16) + n * v->step;
+    v->pos = (v->loop_start << 16) + (adv - left) % span;
 }
 
 void sound_tick(void)

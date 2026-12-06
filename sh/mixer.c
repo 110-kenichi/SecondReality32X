@@ -28,7 +28,8 @@
  *
  * Mixing is the A1200 mixer (audio.c mix_range) per voice and side:
  *   sample (s8) * gain (0..128), pos += step (16.16), loop / end test after
- *   each sample. md/sound.c voice_advance models exactly these steps.
+ *   each sample; a loop wraps by its length (the C++ version's st3play).
+ *   md/sound.c voice_advance models exactly these steps.
  */
 #include "hw.h"
 #include "shared.h"
@@ -179,7 +180,14 @@ static void mix_voice(voice *v, s32 *out, u32 n)
         pos += step;
         if (pos >= end) {
             if (v->loop) {
-                pos = v->loop_pos;
+                /* keep what went past the end (C++ Music/st3play.cpp:
+                 * 2109-2113 WRAP_LOOP, realPos -= looplen, the fraction
+                 * kept); the A1200 mixer restarted at loop_start, which
+                 * shifts the wave at each wrap (2026-12-06 hardware: the
+                 * strings crackled) */
+                do
+                    pos -= end - v->loop_pos;
+                while (pos >= end);
             } else {
                 v->ended = 1;
                 pos = 0;

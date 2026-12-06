@@ -100,7 +100,9 @@ static void mix(int32_t *acc, voice *v, uint32_t n)
         pos += v->step;
         if (pos >= v->end) {
             if (v->loop) {
-                pos = v->loop_pos;
+                do                      /* as sh/mixer.c */
+                    pos -= v->end - v->loop_pos;
+                while (pos >= v->end);
             } else {
                 v->ended = 1;
                 pos = 0;
