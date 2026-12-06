@@ -148,8 +148,10 @@ static u16 t_draw, t_max, t_plz, t_cube, n_over;
  * and the master's average units. F - S apart is what the frame buffer
  * writes cost.
  * The cube draws to the frame buffer; every 64 shown frames its cells go
- * by turns (cj.cm) 0 as they are, 1 without the texel read, 2 without the
- * store, 3 without both (wrong pictures in 1-3). Line 2: R and ways 0-3,
+ * by turns (cj.cm) 0 as they are, 1 the rows' setup only (no steps, no end
+ * cells), 2 without the steps of the cells off the right, 3 without the
+ * texel read and the store (wrong pictures in 1-3; 2026-12-06 hardware with
+ * 1 without the texel read, 2 without the store: R 1120 887 939 816). Line 2: R and ways 0-3,
  * the master's own units' time (U, as dg_tb - dg_ta) per 1000 kept cells
  * of the frame (both CPUs' cells); line 3: X and ways 0-3, U's maximum. */
 #ifdef PLZ_DIAG
@@ -777,9 +779,8 @@ static RAMCODE void cell_mask(volatile u8 *row, u32 b, u32 m, u32 v)
  * (bh = the dist row). The texel needs no extu.b: kuva1 is 1..63
  * (measured over its 16384 bytes, host harness 2026-12-06), so the
  * sign-extending mov.b gives it as it is.
- * PLZ_DIAG: the cube's cells by turns of 64 shown frames as they are, without
- * the texel read (texel 1), without the store, without both (measurement
- * only: wrong pictures; see cj.cm). */
+ * PLZ_DIAG: tstep_pairs_nts, the cells without the texel read (texel 1)
+ * and without the store (measurement only: wrong pictures; see cj.cm). */
 #define TS_TEX   "mov.b  @(r0,%9),%5\n\t"
 #define TS_NOTEX "mov    #1,%5\n\t"
 #define TS_STORE   "mov.l  %6,@-%3\n\t"
@@ -847,8 +848,6 @@ NAME(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,      \
 }
 TS_PAIRS_FN(tstep_pairs, TS_TEX, TS_STORE)
 #ifdef PLZ_DIAG
-TS_PAIRS_FN(tstep_pairs_nt, TS_NOTEX, TS_STORE)
-TS_PAIRS_FN(tstep_pairs_ns, TS_TEX, TS_NOSTORE)
 TS_PAIRS_FN(tstep_pairs_nts, TS_NOTEX, TS_NOSTORE)
 #endif
 
@@ -920,6 +919,14 @@ static RAMCODE void block_row(volatile u8 *row, const cblock *e, u32 color,
         if (i1 > cnt) i1 = cnt;
         s32 i = 0;
         s32 ie = i0 < i1 ? i0 : i1;     /* the steps that write nothing */
+#ifdef PLZ_DIAG
+        if (cj.cm == 1)                 /* the row's setup only */
+            return;
+        if (cj.cm == 2) {               /* no steps of the cells off the right */
+            d -= ie;
+            i = ie;
+        }
+#endif
 #if defined(__sh__) || defined(__SH2__)
         if (i < ie && (i & 1) != (cnt & 1)) {
             TSTEP(SLOT_AL, 0);
@@ -989,11 +996,7 @@ static RAMCODE void block_row(volatile u8 *row, const cblock *e, u32 color,
             }
 #endif
 #ifdef PLZ_DIAG
-            if (cj.cm == 1)
-                tstep_pairs_nt(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
-            else if (cj.cm == 2)
-                tstep_pairs_ns(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
-            else if (cj.cm == 3)
+            if (cj.cm == 3)
                 tstep_pairs_nts(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
             else
 #endif
