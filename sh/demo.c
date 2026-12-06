@@ -33,6 +33,7 @@ static const part_def parts[PART_COUNT] = {
 static const u8 run_order[] = PART_RUN_ORDER_INIT;
 
 u8 demo_dac[768];
+int demo_first;
 
 const u8 *demo_data(u32 index, u32 *size)
 {
@@ -160,6 +161,7 @@ int m_main(void)
         }
         if (!p->init)                           /* not ported yet: stop here */
             break;
+        demo_first = run_order[i] == START_PART;
         p->init();
         u32 last = g_vbl.count, acc = 0;
         for (;;) {

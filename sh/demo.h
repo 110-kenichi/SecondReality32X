@@ -36,6 +36,9 @@ void demo_dac_upload(void);
 /* DIS dis_musplus() (distance to the music's next "plus" mark, -32..31)
  * and its "reached or passed" wait; *armed = 0 when the part starts */
 int demo_musplus(void);
+/* the running part is the first one run (START_PART): the C++ version's
+ * Shim::isDemoFirstPart(), e.g. Parts/COMAN/COMAN_MAIN.cpp:240 */
+extern int demo_first;
 int demo_musplus_reached(int *armed, int lo);
 
 /* DIS dis_sync() (DIS/DISINT.ASM sync_10): the part number for the music

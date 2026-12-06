@@ -52,6 +52,12 @@
  *
  * Music waits ("reached or passed", AGENTS.md): MAIN.C:61 musplus >= 0;
  * :64 end at -7..-1; :69-72 startrise up while musplus is in -29..-1.
+ * Started as the first part (START_PART 13), the C++ version skips the
+ * wait of :61 (COMAN_MAIN.cpp:240-246, isDemoFirstPart); here the part
+ * then starts when the music has reached its start order (parts.h
+ * PART_START_ORDER_INIT; the music starts a little after the part's init).
+ * (2026-12-06 hardware: with the wait the landscape came about 10 s after
+ * the music.)
  */
 #include "hw.h"
 #include "demo.h"
@@ -60,6 +66,7 @@
 #include "job.h"
 #include "split.h"
 #include "shared.h"
+#include "parts.h"
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
@@ -388,8 +395,13 @@ int coman_frame(u32 s)
         bb ^= 1;
     }
     if (phase == P_WAIT) {              /* :61 */
-        if (demo_musplus() < 0)
+        if (demo_first) {               /* C++: no wait (see the top) */
+            static const u8 so[] = PART_START_ORDER_INIT;
+            if (!demo_mus_reached(so[PART_3DSINFLD], 0))
+                return 0;
+        } else if (demo_musplus() < 0) {
             return 0;
+        }
         phase = P_RUN;
     }
     if (phase != P_RUN)
