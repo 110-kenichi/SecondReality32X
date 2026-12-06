@@ -35,7 +35,10 @@ PROVIDE (__stack = 0x0603FC00);
 
 SECTIONS {
 	.text 0x02000000 : AT(0x00000000) {
-		*(.text .text.*)
+		/* libgcc's helpers (__sdivsi3, __ashlsi3_r0, __ashiftrt_r4_n, ...)
+		 * go with .data to SDRAM: loops in SDRAM call them, and ROM
+		 * code is slow (sh/hw.h; tools/rom-refs.sh) */
+		EXCLUDE_FILE(*libgcc.a:*) *(.text .text.*)
 		. = ALIGN(0x4);
 
 		__CTOR_LIST__ = .;
@@ -75,6 +78,7 @@ SECTIONS {
 		*(.got.plt) *(.got)
 		*(.shdata)
 		*(.data .data.*)
+		*libgcc.a:*(.text .text.*)
 		_edata = .;
 		. = ALIGN(0x4);
 	} > ram

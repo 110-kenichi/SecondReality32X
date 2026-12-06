@@ -22,6 +22,9 @@ typedef signed long s32;
  * half of a MNTSCRL scr took as long as the whole on one CPU; moving it
  * here did not shorten it: the time was the mixer interrupt itself). */
 #define RAMCODE            __attribute__((section(".data.ramcode")))
+/* A table a loop reads, kept in SDRAM: GCC puts a table that is never
+ * written into .rodata (ROM) even when it is not const. */
+#define RAMDATA            __attribute__((section(".data.ramdata")))
 #define ROM_SH2_BASE       0x02000000UL     /* cartridge ROM, cached */
 /* Drop every line of this CPU's cache (CCR: CP purge, CE on, as sh/start.s
  * CacheControl 0x11). The cache is write-through, so nothing is lost; the

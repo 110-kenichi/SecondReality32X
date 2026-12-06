@@ -723,10 +723,11 @@ static struct {
 static int nblocks;
 static cblock eb;                       /* the edges now */
 
-/* PLZA.ASM:13-20 (not const: in SDRAM, as a row reads them; ROM reads
- * are slow) */
-static u8 start_mask[4] = { 15, 14, 12, 8 };
-static u8 end_mask[4] = { 1, 3, 7, 15 };
+/* PLZA.ASM:13-20. In SDRAM, as a row reads them (ROM reads are slow):
+ * the section is needed, as GCC puts tables that are never written into
+ * .rodata (ROM) even when they are not const (tools/rom-refs.sh) */
+static u8 start_mask[4] RAMDATA = { 15, 14, 12, 8 };
+static u8 end_mask[4] RAMDATA = { 1, 3, 7, 15 };
 
 /* a row's divisions: the SH-2's division unit (hw.h hw_div, same result
  * as C's /), not libgcc's __sdivsi3, which is in ROM (hardware 2026-12-06:
