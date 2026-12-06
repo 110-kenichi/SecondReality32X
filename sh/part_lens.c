@@ -371,6 +371,12 @@ static void rotate(int x, int y, int xa, int ya)
     rot.yadd = (s32)((u32)yadd * 307u) >> 8;
     rot.x = xpos;
     rot.y = ypos;
+#ifdef LENS_ROT_CT
+    /* measurement build: the texels read cache-through (2026-12-06
+     * hardware: 12400 counts when zoomed out the most, each texel then a
+     * new cache line) */
+    src = (const u8 *)CACHE_THROUGH(src);
+#endif
     rot.src = src;
     run_job(J_ROT);
 }

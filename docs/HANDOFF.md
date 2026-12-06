@@ -55,6 +55,7 @@ make B=build/p2 DEFS=-DSTART_PART=2 -j8                    # PAM から
 make B=build/p2prof DEFS="-DSTART_PART=2 -DPART_PROF" -j8
 make B=build/p9 DEFS=-DSTART_PART=9 -j8                    # LNS&ZOOM から
 make B=build/p9prof DEFS="-DSTART_PART=9 -DPART_PROF" -j8
+make B=build/p9profct DEFS="-DSTART_PART=9 -DPART_PROF -DLENS_ROT_CT" -j8   # 同、回転の絵をキャッシュを通さず読む (比較用)
 make B=build/test DEFS=-DTESTPAT -j8                       # テスト画面 (README)
 ```
 
