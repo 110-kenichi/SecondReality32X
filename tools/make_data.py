@@ -211,6 +211,13 @@ entries = [
     le_words('wat1', 'assets/water/WAT1.DAT', 23096 // 2),
     le_words('wat2', 'assets/water/WAT2.DAT', 23034 // 2),
     le_words('wat3', 'assets/water/WAT3.DAT', 27818 // 2),
+    # 19, 20 sh/part_pam.c: reference/SecondReality/PAM/OUT.ANI (ANIM.C
+    # packframe output; the same bytes as OUT.IN0..4 that INCLUDE.ASM links
+    # as memblock, checked 2026-12-06) and PAL.PAL (= PAL.INC, 768 bytes
+    # 0..63, checked 2026-12-06). The C++ version's Parts/PAM/OUTTAA_Data.cpp
+    # pam_memblock starts with the same bytes.
+    raw_file('pamani', 'assets/pam/OUT.ANI', 324625),
+    raw_file('pampal', 'assets/pam/PAL.PAL', 768),
 ]
 
 head = 8 + 12 * len(entries)

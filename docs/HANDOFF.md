@@ -49,10 +49,12 @@ make B=build/p12 DEFS=-DSTART_PART=12 -j8                  # RAYSCRL から始�
 make B=build/p12prof DEFS="-DSTART_PART=12 -DPART_PROF" -j8   # 同、計測表示つき
 make B=build/p8  DEFS=-DSTART_PART=8 -j8                   # MNTSCRL から
 make B=build/p8prof  DEFS="-DSTART_PART=8 -DPART_PROF" -j8
+make B=build/p2 DEFS=-DSTART_PART=2 -j8                    # PAM から
+make B=build/p2prof DEFS="-DSTART_PART=2 -DPART_PROF" -j8
 make B=build/test DEFS=-DTESTPAT -j8                       # テスト画面 (README)
 ```
 
-- パート番号は `common/parts.h` (例 5 TUNNELI、8 MNTSCRL、11 MINVBALL、12 RAYSCRL、
+- パート番号は `common/parts.h` (例 2 PAM、5 TUNNELI、8 MNTSCRL、11 MINVBALL、12 RAYSCRL、
   16 ENDLOGO、17 ENDSCRL)。
 - DEFS は依存関係に入らないので、DEFS ごとに別の `B=` を使う (または `make clean`)。
 - エミュレータ: ares v148 (`D:\OpenCode\tools\ares\ares-v148\ares.exe`)。
@@ -78,7 +80,9 @@ RAYSCRL (`sh/part_rayscrl.c` の PART_PROF 部分):
 | 4 | T P V | T 最後の scr 全体、P そのうちマスターの分、V スレーブの分 |
 | 5 | K L Z F | K マスターのログ件数、L スレーブの件数、Z スレーブの取った単位、F 割り込みが合成したバッファ数 (0 が良い) |
 
-MNTSCRL もほぼ同じ (`sh/part_mntscrl.c` の PART_PROF 部分)。テスト画面の表示は README。
+MNTSCRL もほぼ同じ (`sh/part_mntscrl.c` の PART_PROF 部分)。
+PAM (`sh/part_pam.c`): 1 行目 D 最後のフレームの展開時間、X その最大、L 予定より
+1 回分以上遅れた回数 (0 が良い)。テスト画面の表示は README。
 
 ## 5. 現在の状態
 
@@ -90,7 +94,8 @@ MNTSCRL もほぼ同じ (`sh/part_mntscrl.c` の PART_PROF 部分)。テスト�
 | MINVBALL、TUNNELI | 済み・実機確認済み |
 | MNTSCRL | 済み。2026-12-05 実機で毎フレーム・音も問題なし。その後ミキサーを変えた (下) ので **音の再確認待ち** (`build/p8`) |
 | RAYSCRL | 済み。消し残りは解消 (ユーザー確認 2026-12-05)。剣の柄が最大の場面の重さを直し、実機 X 9982 (場面) / 10480 (パートの終わり)、F 0、T 2394。**滑らかさの目視確認待ち** (`build/p12`) |
-| PAM 以降 | 未着手 |
+| PAM | 済み (2026-12-06)。ares で確認、**実機未確認** (`build/p2`、計測 `build/p2prof`) |
+| ALKU 以降 | 未着手 |
 
 ### 最近の変更 (新しい順)
 
@@ -125,9 +130,10 @@ move) と毎フレーム画面を比べて確かめた (スレーブの取る単
 1. ユーザーの確認を待つ: `build/p12` (RAYSCRL の柄の場面の滑らかさ) と
    `build/p8` (MNTSCRL の音に途切れ・雑音が無いか)。確認が出たら `docs/parts.md`
    の 7 行目を「実機確認済み」にする。
-2. PAM (`reference/SecondReality/PAM/`、FLI 再生 + パレットフェード、PRAX4.FLI
-   335 KB)。移植の前に Amiga 版 `src/m2/parts/pam.c` を読み、実機で起きたこと・
-   工夫を取り入れるか判断して報告に書く。
+2. PAM の実機確認 (`build/p2`: 爆発の絵が崩れないか、白フェードの速さ。
+   `build/p2prof`: 左上 D 最後の展開時間、X その最大、L 遅れた回数)。
+   展開は ROM から 1 フレーム最大 16 KB を読むので、X が 3.43 VBlank
+   (約 41000) を超えないかを見る。
 3. その後 ALKU、LNS&ZOOM / PLZPART / 3DSINFLD … (`docs/parts.md` の順)。
 
 既知の小さな点: MNTSCRL で背景 + 値がちょうど 128 になる画素が 1 つあり得る

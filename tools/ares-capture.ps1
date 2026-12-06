@@ -5,7 +5,8 @@ param(
     [string]$Rom = "$PSScriptRoot\..\build\sr32x.32x",
     [int]$Seconds = 10,
     [string]$Out = "$PSScriptRoot\..\build\capture.png",
-    [int]$Shots = 1,          # more captures, 3 s apart: build/capture-2.png ...
+    [int]$Shots = 1,          # more captures, IntervalMs apart: build/capture-2.png ...
+    [int]$IntervalMs = 3000,
     [string]$Ares = $(if ($env:ARES_EXE) { $env:ARES_EXE } else { "D:\OpenCode\tools\ares\ares-v148\ares.exe" })
 )
 $ErrorActionPreference = 'Stop'
@@ -33,7 +34,7 @@ try {
     $h = $p.MainWindowHandle
     if ($h -eq [IntPtr]::Zero) { throw "ares window not found" }
     for ($shot = 1; $shot -le $Shots; $shot++) {
-        if ($shot -gt 1) { Start-Sleep -Seconds 3 }
+        if ($shot -gt 1) { Start-Sleep -Milliseconds $IntervalMs }
         # PrintWindow with PW_RENDERFULLCONTENT (2) captures the window even when
         # another window covers it; then crop to the client area.
         $wr = New-Object W+RECT
@@ -48,7 +49,11 @@ try {
         $pt = New-Object W+POINT
         [W]::ClientToScreen($h, [ref]$pt) | Out-Null
         $w = $r.R - $r.L; $hh = $r.B - $r.T
-        $bmp = $full.Clone((New-Object System.Drawing.Rectangle ($pt.X - $wr.L), ($pt.Y - $wr.T), $w, $hh), $full.PixelFormat)
+        # the window can change size while ares starts: keep inside the bitmap
+        $cx = [Math]::Max(0, $pt.X - $wr.L); $cy = [Math]::Max(0, $pt.Y - $wr.T)
+        $w = [Math]::Min($w, $full.Width - $cx); $hh = [Math]::Min($hh, $full.Height - $cy)
+        if ($w -le 0 -or $hh -le 0) { "shot $shot skipped (window ${w}x${hh})"; continue }
+        $bmp = $full.Clone((New-Object System.Drawing.Rectangle $cx, $cy, $w, $hh), $full.PixelFormat)
         $name = if ($shot -eq 1) { $Out } else { $Out -replace '\.png$', "-$shot.png" }
         $bmp.Save((Join-Path (Resolve-Path (Split-Path $name)) (Split-Path $name -Leaf)), [System.Drawing.Imaging.ImageFormat]::Png)
         "captured ${w}x${hh} -> $name"

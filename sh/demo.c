@@ -17,6 +17,7 @@
 int test_main(void);
 
 static const part_def parts[PART_COUNT] = {
+    [PART_PAM]     = { "PAM",     pam_init,     pam_frame },
     [PART_BEGLOGO] = { "BEGLOGO", beglogo_init, beglogo_frame },
     [PART_TUNNELI]  = { "TUNNELI",  tunneli_init,  tunneli_frame },
     [PART_MNTSCRL]  = { "MNTSCRL",  mntscrl_init,  mntscrl_frame },

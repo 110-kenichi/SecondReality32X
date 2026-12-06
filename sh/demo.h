@@ -44,6 +44,8 @@ void demo_music(u32 song, u32 order);
 /* 320x200 8bpp picture (tools/make_data.py) into the back buffer */
 void demo_draw_picture(const u8 *pixels);
 
+void pam_init(void);
+int pam_frame(u32 steps70);
 void beglogo_init(void);
 int beglogo_frame(u32 steps70);
 void endlogo_init(void);

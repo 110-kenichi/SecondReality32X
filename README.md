@@ -2,8 +2,8 @@
 
 Second Reality (Future Crew, 1993) のメガドライブ + 32X 移植 (作業中)。
 
-現在の段階: パートの移植 (BEGLOGO、TUNNELI、MNTSCRL、MINVBALL、RAYSCRL、ENDLOGO、ENDSCRL。
-次は PAM)。音楽は MUSIC0 / MUSIC1 (68000 がシーケンス、スレーブ SH2 が PWM で合成)。
+現在の段階: パートの移植 (PAM、BEGLOGO、TUNNELI、MNTSCRL、MINVBALL、RAYSCRL、ENDLOGO、ENDSCRL。
+次は ALKU)。音楽は MUSIC0 / MUSIC1 (68000 がシーケンス、スレーブ SH2 が PWM で合成)。
 
 作業を引き継ぐときは `docs/HANDOFF.md` から読む。作業ルールは `AGENTS.md`、
 設計は `docs/design.md`、移植の計画は `docs/parts.md`、音楽は `docs/sound.md`。

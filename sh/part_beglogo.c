@@ -21,8 +21,9 @@
  * what is seen; it is kept as written.
  *
  * Palette before the part: the previous part (PAM) ends on its fade level
- * 63, all components 63 (PAM/OUTTAA.C:21-25 wfade[41..44] = 63, :36-37
- * pal[63*768 + i] = 63). So the screen is white from the start.
+ * 63 (PAM/OUTTAA.C:21-25 wfade[41..44] = 63): :36-37 give (3969 + p) / 64,
+ * 62 or 63, both 31 in the 32X's 5 bits, the same as 63 here (sh/part_pam.c).
+ * So the screen is white from the start.
  *
  * Timing: one c per 70 Hz frame (sh/demo.c gives 70/60 per VBlank). The
  * time the original took to draw the picture (CPU bound, not counted in
