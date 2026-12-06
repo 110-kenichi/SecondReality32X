@@ -66,8 +66,9 @@ make B=build/test DEFS=-DTESTPAT -j8                       # テスト画面 (RE
   画面の保存は `tools/ares-capture.ps1 -Rom <rom> -Seconds N`、解析は
   `tools/analyze_capture.py` などの Python。作業ファイルは `build/` (git 管理外) に置き、
   使い終わったら消す。
-  `ares-capture.ps1` は、ときどき真っ黒な画像 (黒でない画素 4%、平均 1.6) を返す。
-  実機確認済みの MNTSCRL でも出るので、キャプチャ側の問題 (2026-12-06 確認)。
+  `ares-capture.ps1` は画面上の ares の場所を写す (ares を他の窓で隠さない)。
+  以前の PrintWindow は ares に描き直させるので、画面が一瞬暗くなり (ユーザー確認)、
+  ときどき真っ黒な画像になった (2026-12-06)。`-PrintWindow` で以前の方法も使える。
 - 実機: ユーザーが `build/<名前>/sr32x.32x` をフラッシュカートで動かす。
 
 ## 4. 実機の計測 (`-DPART_PROF`)
