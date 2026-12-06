@@ -39,10 +39,12 @@
  * :112 frame += dis_waitb()); rot and the wave position move one step a
  * drawn frame (:73-93, outside the frepeat loop), so as fast as the PC
  * draws: 70 a second with every retrace drawn, as the C++ version (frame
- * += demo_vsync(), one step a call). Here 70 a second: one step per 70 Hz
- * frame, the frame shows the last step of the call (to be confirmed with
- * the user, 2026-12-06; the A1200 port moves one step a drawn frame, at
- * most 50 a second).
+ * += demo_vsync(), one step a call). Here (user decision 2026-12-06,
+ * "地形の速さ、60 歩にする"): rot and the waves move one step a VBlank, 60
+ * a second (one step a drawn frame at 60 Hz, as the original drawing every
+ * retrace); a late frame does the VBlanks it missed (a step is a few
+ * multiplies: no cap needed) and draws the last. startrise and frame still
+ * count 70 Hz frames (the s of coman_frame).
  * frame == 4 sets the same palette again (MAIN.C:66-70): nothing to do.
  *
  * Palette (MAIN.C:156-187): as the original; entries 240..255 are copied
@@ -67,6 +69,7 @@
 #include "split.h"
 #include "shared.h"
 #include "parts.h"
+#include "vbl.h"
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
@@ -105,6 +108,7 @@ static u16 t_draw, t_max, n_over;
 
 enum { P_WAIT, P_RUN, P_DONE };
 static int phase, armed, flip_pending, bb;
+static u32 vlast;                       /* VBlank of the last motion step */
 
 static u16 pal16[256];
 static u8 pal[768];
@@ -420,6 +424,7 @@ int coman_frame(u32 s)
             return 0;
         }
         phase = P_RUN;
+        vlast = g_vbl.count - 1;        /* the first frame: one step */
     }
     if (phase != P_RUN)
         return 1;
@@ -441,12 +446,18 @@ int coman_frame(u32 s)
         }
         if (frame < 400 && startrise > 0)
             startrise--;
+        frame++;
+    }
+    u32 now = g_vbl.count, v = now - vlast;  /* motion steps: VBlanks */
+    vlast = now;
+    if (v == 0)
+        v = 1;
+    for (u32 i = 0; i < v; i++) {
         rotation();
-        if (i + 1 < s) {                /* not drawn: xwav, ywav (:89-93) */
+        if (i + 1 < v) {                /* not drawn: xwav, ywav (:89-93) */
             xwav = (s16)(xwav + col_xa(80) * 4);
             ywav = (s16)(ywav + col_ya(80) * 4);
         }
-        frame++;
     }
     draw();
     xwav = (s16)(xwav + col_xa(80) * 4);
