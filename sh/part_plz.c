@@ -124,7 +124,12 @@
 
 static u8 *wk;
 static const s8 *psini;                 /* plasma: values 2..125 */
-static const s16 *lsini4, *lsini16;
+/* lsini4 / lsini16 by index parity: [p][j] = lsini[2j + p]. A column
+ * reads every second entry (rows r0, r0 + 2, ...), so its reads are
+ * consecutive in one half: half the cache lines of the plain table
+ * (user decision 2026-12-06, hardware p10diag: the plasma's time was the
+ * table reads, not the frame buffer: F 12810 / S 12315 average) */
+static const s16 *lsini4p[2], *lsini16p[2];
 static s16 (*pals)[768];                /* PLZ.C:56 pals[0..4] */
 static const u8 *kuva;                  /* cube: kuva1 (+ 64 / + 128) */
 static const s8 *distrow;               /* dist1 row values */
@@ -370,33 +375,38 @@ static struct {
     u32 dx;                     /* PLZ_DIAG: frame buffer -> SDRAM, else 0 */
 } pj;
 
-/* column g of the frame: rows r0, r0 + 2, ... into lines j0, j0 + 1, ... */
-static RAMCODE void plz_col(u32 g)
+/* column g of the frame, its rows i0..i1 - 1 (rows r0 + 2i into lines
+ * j0 + i) */
+static RAMCODE void plz_col(u32 g, int i0, int i1)
 {
-    const s16 *a16 = lsini16 + (pj.a[1] + 320 - 4 * (int)g + pj.r0);
-    const s16 *a4 = lsini4 + (pj.a[3] + 16 * (int)g + pj.r0);
+    int s16i = pj.a[1] + 320 - 4 * (int)g + pj.r0 + 2 * i0;
+    int s4i = pj.a[3] + 16 * (int)g + pj.r0 + 2 * i0;
+    int t16i = pj.b[1] + 320 - 4 * (int)g + pj.r0 + 2 * i0;
+    int t4i = pj.b[3] + 16 * (int)g + pj.r0 + 2 * i0;
+    const s16 *a16 = lsini16p[s16i & 1] + (s16i >> 1);
+    const s16 *a4 = lsini4p[s4i & 1] + (s4i >> 1);
     const s8 *a1 = psini + pj.a[0] + 8 * (int)g;
-    const s8 *a2 = psini + pj.a[2] + 320 - 4 * (int)g + 2 * pj.r0;
-    const s16 *b16 = lsini16 + (pj.b[1] + 320 - 4 * (int)g + pj.r0);
-    const s16 *b4 = lsini4 + (pj.b[3] + 16 * (int)g + pj.r0);
+    const s8 *a2 = psini + pj.a[2] + 320 - 4 * (int)g + 2 * pj.r0 + 4 * i0;
+    const s16 *b16 = lsini16p[t16i & 1] + (t16i >> 1);
+    const s16 *b4 = lsini4p[t4i & 1] + (t4i >> 1);
     const s8 *b1 = psini + pj.b[0] + 8 * (int)g;
-    const s8 *b2 = psini + pj.b[2] + 320 - 4 * (int)g + 2 * pj.r0;
-    int n = pj.n;
+    const s8 *b2 = psini + pj.b[2] + 320 - 4 * (int)g + 2 * pj.r0 + 4 * i0;
+    int n = i1 - i0;
     if (!pj.pan) {
         if (g >= 80)
             return;
-        volatile u32 *d = (volatile u32 *)(IMG_LINE(pj.j0) + 4 * g + pj.dx);
+        volatile u32 *d = (volatile u32 *)(IMG_LINE(pj.j0 + i0) + 4 * g + pj.dx);
         while (n--) {
             u32 a = (u32)(a1[*a16] + a2[*a4]);
             u32 b = (u32)(b1[*b16] + b2[*b4]);
             *d = ((a << 8 | b) & 0xFFFF) * 0x10001;
-            a16 += 2; a4 += 2; a2 += 4;
-            b16 += 2; b4 += 2; b2 += 4;
+            a16++; a4++; a2 += 4;
+            b16++; b4++; b2 += 4;
             d += IMG_W / 4;
         }
     } else {
         /* X = 4g - 2 .. 4g + 1: [A, B] at 4g - 2 (g >= 1), at 4g (g <= 79) */
-        volatile u16 *d = (volatile u16 *)(IMG_LINE(pj.j0) + 4 * g - 2 + pj.dx);
+        volatile u16 *d = (volatile u16 *)(IMG_LINE(pj.j0 + i0) + 4 * g - 2 + pj.dx);
         int lo = g >= 1, hi = g <= 79;
         while (n--) {
             u32 a = (u32)(a1[*a16] + a2[*a4]);
@@ -406,10 +416,30 @@ static RAMCODE void plz_col(u32 g)
                 d[0] = v;
             if (hi)
                 d[1] = v;
-            a16 += 2; a4 += 2; a2 += 4;
-            b16 += 2; b4 += 2; b2 += 4;
+            a16++; a4++; a2 += 4;
+            b16++; b4++; b2 += 4;
             d += IMG_W / 2;
         }
+    }
+}
+
+/* a unit: columns 4u..4u + 3 in bands of PLZ_BAND rows, the band's rows
+ * of each column in turn: neighbouring columns read nearly the same table
+ * entries (lsini16 4 entries apart, lsini4 16, psini 8 / 4 bytes), so the
+ * columns after the first find them in the cache (same pixels, another
+ * order) */
+#define PLZ_UNIT_COLS 4
+#define PLZ_UNITS     ((PLZ_COLS + PLZ_UNIT_COLS - 1) / PLZ_UNIT_COLS)
+#define PLZ_BAND      64
+static RAMCODE void plz_unit(u32 u)
+{
+    u32 g0 = u * PLZ_UNIT_COLS, g1 = g0 + PLZ_UNIT_COLS;
+    if (g1 > PLZ_COLS)
+        g1 = PLZ_COLS;
+    for (int i0 = 0; i0 < pj.n; i0 += PLZ_BAND) {
+        int i1 = i0 + PLZ_BAND < pj.n ? i0 + PLZ_BAND : pj.n;
+        for (u32 g = g0; g < g1; g++)
+            plz_col(g, i0, i1);
     }
 }
 
@@ -451,10 +481,10 @@ static void plz_draw(void)
 #ifdef PLZ_DIAG
         pj.dx = DG_DX();
 #endif
-        split_post(JOB_PLZ, 0, 0, PLZ_COLS);
+        split_post(JOB_PLZ, 0, 0, PLZ_UNITS);
         pal_ops();
-        u32 w = SPLIT(0, 0, PLZ_COLS, { plz_col(u); DG_UNIT(); }, );
-        SPLIT_REST(w, PLZ_COLS, { plz_col(u); DG_UNIT(); });
+        u32 w = SPLIT(0, 0, PLZ_UNITS, { plz_unit(u); DG_UNIT(); }, );
+        SPLIT_REST(w, PLZ_UNITS, { plz_unit(u); DG_UNIT(); });
     }
     pal_ops();
     plz_lines(j0, n);
@@ -1053,7 +1083,7 @@ RAMCODE void plz_slave(u32 kind, u32 a, const void *b, u32 seq)
     if (a)
         SPLIT(1, tag, CUBE_UNITS, cube_unit(u), );
     else
-        SPLIT(1, tag, PLZ_COLS, plz_col(u), );
+        SPLIT(1, tag, PLZ_UNITS, plz_unit(u), );
 }
 
 static void initvect(void)              /* PLZFILL.C:25-68 (sini, kuva: ROM) */
@@ -1120,13 +1150,21 @@ static void plz_start(void)
     u32 *w = (u32 *)wk;
     const u32 *s = (const u32 *)demo_data(DATA_PSINI, 0);
     for (int i = 0; i < 16384 / 4; i++) *w++ = *s++;
-    s = (const u32 *)demo_data(DATA_LSINI4, 0);
-    for (int i = 0; i < 16384 / 4; i++) *w++ = *s++;
-    s = (const u32 *)demo_data(DATA_LSINI16, 0);
-    for (int i = 0; i < 16384 / 4; i++) *w++ = *s++;
     psini = (const s8 *)wk;
-    lsini4 = (const s16 *)(wk + 16384);
-    lsini16 = (const s16 *)(wk + 32768);
+    for (int t = 0; t < 2; t++) {       /* lsini4, lsini16 by parity */
+        const s16 *l = (const s16 *)demo_data(t ? DATA_LSINI16 : DATA_LSINI4, 0);
+        s16 *h = (s16 *)(wk + 16384 + 16384 * t);
+        for (int p = 0; p < 2; p++)
+            for (int j = 0; j < 4096; j++)
+                h[p * 4096 + j] = l[2 * j + p];
+        if (t) {
+            lsini16p[0] = h;
+            lsini16p[1] = h + 4096;
+        } else {
+            lsini4p[0] = h;
+            lsini4p[1] = h + 4096;
+        }
+    }
     pals = (s16 (*)[768])(wk + 49152);
     init_plz();
     for (int i = 0; i < 2; i++) {
