@@ -212,6 +212,62 @@ def le_words(name, src, count):
     return struct.pack('>%dh' % count, *struct.unpack('<%dh' % count, data)), 0, None
 
 
+def le_words_s8(name, src, count):
+    """A DOS file of little-endian 16-bit words whose values fit s8, as
+    bytes (COMAN W1DTA / W2DTA: -33..41 and -56..63)."""
+    data = open(os.path.join(ROOT, src), 'rb').read()
+    assert len(data) == 2 * count, (name, len(data))
+    vals = struct.unpack('<%dh' % count, data)
+    assert all(-128 <= v < 128 for v in vals), name
+    print(f'{name}: {count} words as bytes')
+    return bytes(v & 255 for v in vals), 0, None
+
+
+def coman_loop(name, src):
+    """COMAN/THELOOP.INC (made by DOLOOP.C; the .inc, not DOLOOP.C, is what
+    3DSINFLD.EXE links): every block _@seekJ checked against its template,
+    then per block (j = 0..63 one step, j = 64, 66 .. 190 two steps) the
+    constants: s16 bx add, s16 dx add, u32 eax add, big-endian. The same as
+    the C++ version's Parts/COMAN/COMAN_Data.cpp kBlocks (checked
+    2026-12-06)."""
+    import re
+    lines = [l.strip() for l in open(os.path.join(ROOT, src), encoding='latin1')]
+    i = lines.index('theloop PROC FAR')
+    assert lines[i + 10:i + 12] == ['xor eax,eax', 'mov ecx,0EC00FFFAh'], name
+    body = lines[i + 12:]
+    out = bytearray()
+    k = 0
+    while True:
+        j = int(re.match(r'_@seek(\d+):', body[k]).group(1))
+        if j == 192:
+            break
+        m = 1 if j < 64 else 2
+        bxa = int(re.match(r'add bx,(-?\d+)$', body[k + 5]).group(1))
+        dxa = int(re.match(r'lea dx,\[bx\+(\d+)\]$', body[k + 8]).group(1))
+        inc = int(re.match(r'add eax,0([0-9A-F]{8})h$', body[k + 11]).group(1), 16)
+        t = [f'_@seek{j}:', f'add si,ds:theloop_xsina{m}', 'mov bx,fs:[si]',
+             f'add di,ds:theloop_ysina{m}', 'add bx,gs:[di]', f'add bx,{bxa}',
+             'cmp ax,bx', f'jge short _@seeko{j}', f'lea dx,[bx+{dxa}]',
+             'shr dl,1', f'_@hit{j}:']
+        for w in range(3):
+            t += [f'add eax,0{inc:08X}h', 'adc ax,0',
+                  'mov es:[bp%s],dl' % ('' if w == 0 else '-%d' % (160 * w))]
+            if w < 2:
+                t += ['cmp ax,bx', f'jge short _@seek{w + 1}a{j}']
+        t += ['add ecx,01E000000h', 'adc cx,0', 'sub bp,160*3', 'cmp ax,bx',
+              f'jge short _@seeko{j}', f'jmp _@hit{j}', f'_@seek2a{j}:',
+              'sub bp,160', 'add ecx,00A000000h', f'_@seek1a{j}:',
+              'adc ecx,00A000000h', 'adc cx,0', 'sub bp,160', f'_@seeko{j}:',
+              'add eax,ecx'] + (['adc eax,ecx'] if m == 2 else []) + ['adc ax,-1']
+        assert body[k:k + len(t)] == t, (name, j)
+        out += struct.pack('>hhI', bxa, dxa, inc)
+        k += len(t)
+    assert body[k:k + 4] == ['_@seek192:', '_@seekr192:', 'ret', 'theloop ENDP'], name
+    assert len(out) == 128 * 8, name
+    print(f'{name}: 128 blocks')
+    return bytes(out), 0, None
+
+
 def lens_picture(name, exb, final):
     """LNS&ZOOM: LENS.EXB's palette (768 bytes at 16, 0..63) and the release
     picture (64000 bytes). LENS.EXB's own picture is an earlier one (no
@@ -377,6 +433,13 @@ entries = [
     inc_words('plzspline', 'assets/plz/SPLINE.INC', 1024),
     plz_rata('plzbuu', 'assets/plz/RATA.INC'),
     plz_kuva('plzkuva'),
+    # 37, 38 sh/part_coman.c: reference/SecondReality/COMAN W1DTA.BIN /
+    # W2DTA.BIN (MAIN.C:9-12 w1dta / w2dta, made by its CALCW12 code), the
+    # same bytes as the C++ version's Parts/COMAN/COMAN_Data.cpp (checked
+    # 2026-12-06), as s8
+    le_words_s8('comanw1', 'assets/coman/W1DTA.BIN', 32768),
+    le_words_s8('comanw2', 'assets/coman/W2DTA.BIN', 32768),
+    coman_loop('comanloop', 'assets/coman/THELOOP.INC'),     # 39
 ]
 
 head = 8 + 12 * len(entries)

@@ -31,7 +31,7 @@ SHLIBS    = -lgcc
 # 68000: start.o first (security code at ROM 0x3F0 via .text.keepboot)
 MDOBJS = $(B)/md/start.o $(patsubst md/%.c,$(B)/md/%.o,$(wildcard md/*.c))
 # SH2: start.o first (ROM header at offset 0, vector tables first in .data)
-SHOBJS = $(B)/sh/start.o $(patsubst sh/%.c,$(B)/sh/%.o,$(wildcard sh/*.c))
+SHOBJS = $(B)/sh/start.o $(patsubst sh/%.c,$(B)/sh/%.o,$(wildcard sh/*.c)) $(patsubst sh/%.S,$(B)/sh/%.o,$(wildcard sh/*.S))
 
 .PHONY: all clean
 all: $(TARGET)
@@ -60,6 +60,10 @@ $(B)/sh/start.o: sh/start.s $(B)/md_start.bin | $(B)/sh
 $(B)/sh/%.o: sh/%.c | $(B)/sh
 	$(SHCC) $(SHCFLAGS) -c $< -o $@
 
+# hand-written SH-2 code (sh/*.S, through the C preprocessor)
+$(B)/sh/%.o: sh/%.S | $(B)/sh
+	$(SHCC) -m2 -mb -c $< -o $@
+
 $(B)/sr32x.elf: $(SHOBJS) sh/sh.ld
 	$(SHCC) $(SHLDFLAGS) $(SHOBJS) -o $@ $(SHLIBS)
 
@@ -67,7 +71,7 @@ $(B)/sr32x.bin: $(B)/sr32x.elf
 	$(SHOBJC) -O binary $< $@
 
 # ---- ROM data area (common/sound_ipc.h DATA_BASE) ----
-$(B)/data.bin: tools/make_data.py tools/s3m_convert.py tools/readp.py assets/music/MUSIC0.S3M assets/music/MUSIC1.S3M $(wildcard assets/images/* assets/endscrl/* assets/dots/* assets/tunneli/* assets/forest/* assets/water/* assets/pam/* assets/alku/* assets/lens/* assets/plz/*)
+$(B)/data.bin: tools/make_data.py tools/s3m_convert.py tools/readp.py assets/music/MUSIC0.S3M assets/music/MUSIC1.S3M $(wildcard assets/images/* assets/endscrl/* assets/dots/* assets/tunneli/* assets/forest/* assets/water/* assets/pam/* assets/alku/* assets/lens/* assets/plz/* assets/coman/*)
 	$(PYTHON) tools/make_data.py $@ $(B)/datawork
 
 $(TARGET): $(B)/sr32x.bin $(B)/data.bin tools/fixrom.py

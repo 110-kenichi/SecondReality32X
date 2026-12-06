@@ -58,6 +58,9 @@ make B=build/p9prof DEFS="-DSTART_PART=9 -DPART_PROF" -j8
 make B=build/p10 DEFS=-DSTART_PART=10 -j8                  # PLZPART から
 make B=build/p10prof DEFS="-DSTART_PART=10 -DPART_PROF" -j8
 make B=build/p10st DEFS="-DSTART_PART=10 -DPART_PROF -DPLZ_SELFTEST" -j8  # キューブの asm を C と照合 (S 不一致/回数)
+make B=build/p13 DEFS=-DSTART_PART=13 -j8                  # 3DSINFLD から
+make B=build/p13prof DEFS="-DSTART_PART=13 -DPART_PROF" -j8
+make B=build/p13st DEFS="-DSTART_PART=13 -DPART_PROF -DCOMAN_SELFTEST" -j8  # 列の asm を C と照合 (S 不一致 列数)
 make B=build/test DEFS=-DTESTPAT -j8                       # テスト画面 (README)
 ```
 
@@ -108,7 +111,8 @@ PAM (`sh/part_pam.c`): 1 行目 D 最後のフレームの展開時間、X そ�
 | ALKU | 済み・実機確認済み (2026-12-06、`build/p0`)。イントロの文字が止まっている間に一瞬黒くなっていたのは、もう一方のバッファに文字が無かったため。両方のバッファに描いて解消 (7c600e3)。背景は原作どおりラインテーブルでスクロールし (原作の表示開始位置の移動)、毎ステップは文字の行だけ書き直す (実機で描き直しが最大 19000 カウントかかったため、2026-12-06)。実機 (2026-12-06、`build/p0prof`): R 2600、X 6600、S 0 (1 VBlank に収まる)。計測 `build/p0prof`: R 描画、X その最大、A 窓の位置、S 最後のフリップと違うバッファが表示された VBlank 数 |
 | LNS&ZOOM | 済み・実機計測済み (2026-12-06、`build/p9` / `build/p9prof`)。PC 上で原作 (レンズ) と C++ 版 rotateC (回転) と毎フレーム一致を確認。ワイプ・レンズ・回転を 2 基で分担、回転の絵はキャッシュを通さず符号つきバイトで読む、フェードはフリップ要求の後に計算。実機: 回転はいちばん縮小で 12000 ぎりぎり手前、拡大中 約 11000、ホワイトアウト中も 12000 未満、12000 を超えた回数 0。計測 `build/p9prof`: 1 行目 D X F U、2 行目 W L R (場面ごとの最大)、3 行目 P (ホワイトアウト) O (12000 超えの回数) |
 | PLZPART | 実装済み・実機未確認 (2026-12-06、`build/p10` / `build/p10prof`)。プラズマは表示フレームごとに行の偶奇を交互 + 2px パン、キューブは +2px ずらしを交互 (ユーザー選択「プラズマ A、キューブ A」)。PC 上で原作の asm を再現したモデルと 4008 フレーム (プラズマ 2306 + キューブ 1701) の画素・パレットが一致。キューブの内側ループは SH-2 asm (`tstep_pairs`、`build/p10st` で C と照合し不一致 0)。ares: P 12033、C 11204、O 2 (始まり)。計測 `build/p10prof`: 1 行目 A X F U (A このフレームの描画、X 最大)、2 行目 P (プラズマの最大) C (キューブの最大) O (12000 超えの回数) |
-| 3DSINFLD 以降 | 未着手 |
+| 3DSINFLD | 実装済み・実機未確認 (2026-12-06、`build/p13` / `build/p13prof`)。列ごとに 16bit で直接描画 (`sh/coman_col.S`、2 基で 2 列ずつ)。PC 上で原作 (MAIN.C + THELOOP.INC を x86 のフラグどおり) のモデルと 3403 フレーム一致、固定小数点の整理は全 4444 フレーム × 160 列で同じ行・色。asm は `build/p13st` で C と照合し不一致 0。ares: 約 10900、最大 11278、12000 超え 0。計測 `build/p13prof`: 1 行目 A X F U、2 行目 O (12000 超えの回数) R (startrise) M (musplus+32)。未決: 地形の進む速さ (原作は描画 1 回に 1 歩、ここは C++ 版と同じ 70 歩/秒) |
+| JPLOGO 以降 | 未着手 |
 
 ### 最近の変更 (新しい順)
 
@@ -142,7 +146,7 @@ move) と毎フレーム画面を比べて確かめた (スレーブの取る単
 
 ## 6. 次にやること
 
-1. PLZPART の実機計測 (`build/p10prof`)。次は 3DSINFLD … (`docs/parts.md` の順)。
+1. PLZPART (`build/p10prof`) と 3DSINFLD (`build/p13prof`) の実機計測。3DSINFLD の歩数/秒の決定。次は DDSTARS / JPLOGO … (`docs/parts.md` の順)。
 
 未解決 (2026-12-06、ユーザー報告): 実機で、高音で長く伸びるシンセストリングス
 (MUSIC0 の HiStrings、ステップ 3.8〜5.0) のループ点あたりでプツプツ鳴る。ALKU と ENDSCRL で

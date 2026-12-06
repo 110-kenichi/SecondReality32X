@@ -54,6 +54,9 @@ void lens_slave(u32 kind, u32 a, const void *b, u32 seq);   /* slave SH2 job */
 void plz_init(void);
 int plz_frame(u32 steps70);
 void plz_slave(u32 kind, u32 a, const void *b, u32 seq);   /* slave SH2 job */
+void coman_init(void);
+int coman_frame(u32 steps70);
+void coman_slave(u32 kind, u32 a, const void *b, u32 seq);   /* slave SH2 job */
 void alku_init(void);
 int alku_frame(u32 steps70);
 void pam_init(void);

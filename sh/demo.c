@@ -21,6 +21,7 @@ static const part_def parts[PART_COUNT] = {
     [PART_PAM]     = { "PAM",     pam_init,     pam_frame },
     [PART_LNSZOOM] = { "LNSZOOM", lens_init,    lens_frame },
     [PART_PLZPART] = { "PLZPART", plz_init,     plz_frame },
+    [PART_3DSINFLD] = { "3DSINFLD", coman_init, coman_frame },
     [PART_BEGLOGO] = { "BEGLOGO", beglogo_init, beglogo_frame },
     [PART_TUNNELI]  = { "TUNNELI",  tunneli_init,  tunneli_frame },
     [PART_MNTSCRL]  = { "MNTSCRL",  mntscrl_init,  mntscrl_frame },

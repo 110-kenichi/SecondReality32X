@@ -19,7 +19,8 @@ enum {
     JOB_RAY_REPLAY,         /* RAYSCRL: the slave's share of the replay */
     JOB_RAY_MARK,           /* RAYSCRL: the slave's share of the marking */
     JOB_LENS,               /* LNS&ZOOM: the slave's units (wipe, lens, rotate) */
-    JOB_PLZ                 /* PLZPART: the slave's plasma columns */
+    JOB_PLZ,                /* PLZPART: the slave's plasma columns */
+    JOB_COMAN               /* 3DSINFLD: the slave's landscape columns */
 };
 
 void job_post(u32 kind, u32 a, const void *b);
