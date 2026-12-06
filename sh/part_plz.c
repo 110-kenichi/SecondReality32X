@@ -146,19 +146,20 @@ static u16 t_draw, t_max, t_plz, t_cube, n_over;
  * offsets in SDRAM (S: part_work + 64 KB, not shown), the same code. The
  * overlay's lines 2 / 3: F / S, the scene's average and maximum draw time
  * and the master's average units. F - S apart is what the frame buffer
- * writes cost. (The cube's clearing goes wrong for a while after an S turn:
- * not a fault of the part.) */
+ * writes cost.
+ * The cube draws to the frame buffer; every 64 shown frames its cells go
+ * by turns (cj.cm) 0 as they are, 1 without the texel read, 2 without the
+ * store, 3 without both (wrong pictures in 1-3). Line 2: R and ways 0-3,
+ * the master's own units' time (U, as dg_tb - dg_ta) per 1000 kept cells
+ * of the frame (both CPUs' cells); line 3: X and ways 0-3, U's maximum. */
 #ifdef PLZ_DIAG
-static u32 dg_shown, dg_sum[2], dg_n[2], dg_max[2], dg_mu[2], dg_units;
+static u32 dg_shown, dg_sum[4], dg_n[4], dg_max[4], dg_mu[4], dg_ck[4], dg_units;
 static int dg_scene;
-/* the cube (F turns only): the frame's master times from t0: before the
- * job (calculate, do_poly), its own units, the wait for the slave and the
- * units both backed off from; cells: 4-pixel cells the faces cover */
 static u16 dg_ta, dg_tb, dg_tc;
-static u32 dg_cs[4], dg_cn, dg_cx[4];       /* sums of C U W K (cells); the max frame's */
 #define DG_FRT(v) ((v) = frt_read())
 #define DG_MODE() ((int)(dg_shown >> 6) & 1)
 #define DG_DX()   (DG_MODE() ? (u32)wk + 65536 - 0x24000000u : 0)
+#define DG_CM()   ((u32)(dg_shown >> 6) & 3)
 #define DG_UNIT() (dg_units++)
 #else
 #define DG_FRT(v) ((void)0)
@@ -712,7 +713,8 @@ static struct {
     cblock b[MAX_BLOCKS];
     u8 first[6], nb[6], color[6], dd[6];
     int polys, buf;
-    u32 dx;                     /* PLZ_DIAG: frame buffer -> SDRAM, else 0 */
+    u32 dx;                     /* PLZ_DIAG: 0 (the cube draws to the frame buffer) */
+    u32 cm;                     /* PLZ_DIAG: the cells' way (DG_CM), else 0 */
 } cj;
 static int nblocks;
 static cblock eb;                       /* the edges now */
@@ -775,26 +777,21 @@ static RAMCODE void cell_mask(volatile u8 *row, u32 b, u32 m, u32 v)
  * (bh = the dist row). The texel needs no extu.b: kuva1 is 1..63
  * (measured over its 16384 bytes, host harness 2026-12-06), so the
  * sign-extending mov.b gives it as it is.
- * PLZ_DIAG_NOTEX / PLZ_DIAG_NOSTORE: measurement only (wrong pictures),
- * the cells without the texel read (texel 1) / without the store. */
-#ifdef PLZ_DIAG_NOTEX
-#define TS_TEX "mov    #1,%5\n\t"
-#else
-#define TS_TEX "mov.b  @(r0,%9),%5\n\t"
-#endif
-#ifdef PLZ_DIAG_NOSTORE
-#define TS_STORE "add    #-4,%3\n\t"
-#else
-#define TS_STORE "mov.l  %6,@-%3\n\t"
-#endif
-#define TS_HEAD                                                        \
+ * PLZ_DIAG: the cube's cells by turns of 64 shown frames as they are, without
+ * the texel read (texel 1), without the store, without both (measurement
+ * only: wrong pictures; see cj.cm). */
+#define TS_TEX   "mov.b  @(r0,%9),%5\n\t"
+#define TS_NOTEX "mov    #1,%5\n\t"
+#define TS_STORE   "mov.l  %6,@-%3\n\t"
+#define TS_NOSTORE "add    #-4,%3\n\t"
+#define TS_HEAD(TEX)                                                    \
         "swap.b %0,r0\n\t"                                              \
         "extu.b r0,r0\n\t"                                              \
         "mov.b  @(r0,%10),r0\n\t"       /* dist[bh] */                  \
         "extu.w %0,%5\n\t"                                              \
         "extu.b r0,r0\n\t"                                              \
         "add    %5,r0\n\t"                                              \
-        TS_TEX                          /* kuva[bx + (u8)dist] */       \
+        TEX                             /* kuva[bx + (u8)dist] */       \
         "clrt\n\t"                                                      \
         "addc   %2,%1\n\t"              /* add ecx, eax */              \
         "addc   %8,%0\n\t"              /* adc ebx, edx */              \
@@ -816,37 +813,44 @@ static RAMCODE void cell_mask(volatile u8 *row, u32 b, u32 m, u32 v)
 
 /* np pairs of TSTEP(SLOT_AH, 1); TSTEP(SLOT_AL, 1): the cells are stored
  * with pre-decrement, so p is d + 1 */
-static inline __attribute__((always_inline)) void
-tstep_pairs(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,
-            u32 edx, const u8 *kuva, const s8 *distd, u32 color)
-{
-    u32 b = *ebx, c = *ecx, x = *a, n = np, t, w;
-    volatile u32 *q = *p;
-    __asm__ volatile(
-        "1:\n\t"
-        TS_HEAD
-        TS_AH
-        "or     %5,%6\n\t"              /* the texel in all 4 pixels */
-        "swap.w %6,r0\n\t"
-        "or     r0,%6\n\t"
-        TS_STORE
-        TS_HEAD
-        TS_AL
-        "swap.b %5,%6\n\t"
-        "or     %5,%6\n\t"
-        "swap.w %6,r0\n\t"
-        "or     r0,%6\n\t"
-        "dt     %4\n\t"
-        "bf.s   1b\n\t"
-        TS_STORE
-        : "+r"(b), "+r"(c), "+r"(x), "+r"(q), "+r"(n), "=&r"(t), "=&r"(w)
-        : "r"(hi), "r"(edx), "r"(kuva), "r"(distd), "r"(color)
-        : "r0", "t", "memory");
-    *ebx = b;
-    *ecx = c;
-    *a = x;
-    *p = q;
+#define TS_PAIRS_FN(NAME, TEX, STORE)                                   \
+static inline __attribute__((always_inline)) void                       \
+NAME(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,      \
+     u32 edx, const u8 *kuva, const s8 *distd, u32 color)               \
+{                                                                       \
+    u32 b = *ebx, c = *ecx, x = *a, n = np, t, w;                       \
+    volatile u32 *q = *p;                                               \
+    __asm__ volatile(                                                   \
+        "1:\n\t"                                                        \
+        TS_HEAD(TEX)                                                    \
+        TS_AH                                                           \
+        "or     %5,%6\n\t"              /* the texel in all 4 pixels */ \
+        "swap.w %6,r0\n\t"                                              \
+        "or     r0,%6\n\t"                                              \
+        STORE                                                           \
+        TS_HEAD(TEX)                                                    \
+        TS_AL                                                           \
+        "swap.b %5,%6\n\t"                                              \
+        "or     %5,%6\n\t"                                              \
+        "swap.w %6,r0\n\t"                                              \
+        "or     r0,%6\n\t"                                              \
+        "dt     %4\n\t"                                                 \
+        "bf.s   1b\n\t"                                                 \
+        STORE                                                           \
+        : "+r"(b), "+r"(c), "+r"(x), "+r"(q), "+r"(n), "=&r"(t), "=&r"(w) \
+        : "r"(hi), "r"(edx), "r"(kuva), "r"(distd), "r"(color)          \
+        : "r0", "t", "memory");                                         \
+    *ebx = b;                                                           \
+    *ecx = c;                                                           \
+    *a = x;                                                             \
+    *p = q;                                                             \
 }
+TS_PAIRS_FN(tstep_pairs, TS_TEX, TS_STORE)
+#ifdef PLZ_DIAG
+TS_PAIRS_FN(tstep_pairs_nt, TS_NOTEX, TS_STORE)
+TS_PAIRS_FN(tstep_pairs_ns, TS_TEX, TS_NOSTORE)
+TS_PAIRS_FN(tstep_pairs_nts, TS_NOTEX, TS_NOSTORE)
+#endif
 
 /* np pairs of TSTEP(SLOT_AH, 0); TSTEP(SLOT_AL, 0): the steps of the
  * cells right of the kept ones, which only move the texture state */
@@ -857,9 +861,9 @@ tskip_pairs(u32 *ebx, u32 *ecx, u32 *a, u32 np, u32 hi,
     u32 b = *ebx, c = *ecx, x = *a, n = np, t, w, q = 0;
     __asm__ volatile(
         "1:\n\t"
-        TS_HEAD
+        TS_HEAD(TS_TEX)
         TS_AH
-        TS_HEAD
+        TS_HEAD(TS_TEX)
         "dt     %4\n\t"
         TS_AL
         "bf     1b\n\t"
@@ -983,6 +987,15 @@ static RAMCODE void block_row(volatile u8 *row, const cblock *e, u32 color,
                 for (u32 k = 0; k < 2 * np && k < 64; k++)
                     rv[k] = v_[k];
             }
+#endif
+#ifdef PLZ_DIAG
+            if (cj.cm == 1)
+                tstep_pairs_nt(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
+            else if (cj.cm == 2)
+                tstep_pairs_ns(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
+            else if (cj.cm == 3)
+                tstep_pairs_nts(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
+            else
 #endif
             tstep_pairs(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
             lo = a & 0xFFFF;
@@ -1175,7 +1188,8 @@ static void draw_frame(int pan)
     cj.polys = polys;
     cj.buf = bb;
 #ifdef PLZ_DIAG
-    cj.dx = DG_DX();
+    cj.dx = 0;
+    cj.cm = DG_CM();
 #endif
     DG_FRT(dg_ta);
     split_post(JOB_PLZ, 1, 0, CUBE_UNITS);
@@ -1473,24 +1487,21 @@ int plz_frame(u32 s)
         text_draw(4, 2, buf);
 #ifdef PLZ_DIAG
         {
-            int sc = phase == P_VECT, m = DG_MODE();
+            int sc = phase == P_VECT, m = sc ? (int)cj.cm : DG_MODE();
             if (sc != dg_scene) {
                 dg_scene = sc;
-                for (int i = 0; i < 2; i++)
-                    dg_sum[i] = dg_n[i] = dg_max[i] = dg_mu[i] = 0;
-                for (int k = 0; k < 4; k++)
-                    dg_cs[k] = dg_cx[k] = 0;
-                dg_cn = 0;
+                for (int i = 0; i < 4; i++)
+                    dg_sum[i] = dg_n[i] = dg_max[i] = dg_mu[i] = dg_ck[i] = 0;
             }
-            dg_sum[m] += t_draw;
-            dg_mu[m] += dg_units;
-            dg_n[m]++;
-            if (t_draw > dg_max[m])
-                dg_max[m] = t_draw;
             dg_shown++;
-            if (sc && m == 0) {         /* the cube's parts, F turns */
-                u32 c = (u16)(dg_ta - t0), uu = (u16)(dg_tb - dg_ta);
-                u32 ww = (u16)(dg_tc - dg_tb), nc = 0;
+            if (!sc) {                  /* the plasma: F / S */
+                dg_sum[m] += t_draw;
+                dg_mu[m] += dg_units;
+                dg_n[m]++;
+                if (t_draw > dg_max[m])
+                    dg_max[m] = t_draw;
+            } else {                    /* the cube: the cells' way m */
+                u32 uu = (u16)(dg_tb - dg_ta), nc = 0;
                 for (int r = 0; r < CUBE_ROWS; r++)
                     for (int p = 0; p < cj.polys; p++) {
                         const cblock *b = &cj.b[cj.first[p]];
@@ -1510,26 +1521,26 @@ int plz_frame(u32 s)
                         if (x1 >= x2)
                             nc += (u32)(x1 - x2 + 1);
                     }
-                dg_cs[0] += c; dg_cs[1] += uu; dg_cs[2] += ww; dg_cs[3] += nc;
-                dg_cn++;
-                if (t_draw >= dg_max[0]) {
-                    dg_cx[0] = c; dg_cx[1] = uu; dg_cx[2] = ww; dg_cx[3] = nc;
-                }
+                dg_sum[m] += uu;
+                dg_ck[m] += nc;
+                dg_n[m]++;
+                if (uu > dg_max[m])
+                    dg_max[m] = uu;
             }
             for (int i = 0; i < 2; i++) {
                 u32 n = dg_n[i] ? dg_n[i] : 1;
                 q = buf;
-                q = text_str(q, i ? "S" : "F");
-                q = text_udec(q, dg_sum[i] / n, 1);
-                q = text_str(q, " "); q = text_udec(q, dg_max[i], 1);
-                q = text_str(q, " M"); q = text_udec(q, dg_mu[i] / n, 1);
-                if (sc) {               /* the cube: C U W K (i 0: the max */
-                    q = buf;            /* frame's, i 1: the averages) */
-                    u32 cn = dg_cn ? dg_cn : 1;
+                if (!sc) {
+                    q = text_str(q, i ? "S" : "F");
+                    q = text_udec(q, dg_sum[i] / n, 1);
+                    q = text_str(q, " "); q = text_udec(q, dg_max[i], 1);
+                    q = text_str(q, " M"); q = text_udec(q, dg_mu[i] / n, 1);
+                } else {                /* lines below 3 are the cube's */
+                    q = text_str(q, i ? "X" : "R");     /* R ways 0-3, X 0-3 */
                     for (int k = 0; k < 4; k++) {
-                        static const char *nm[4] = { "C", " U", " W", " K" };
-                        q = text_str(q, nm[k]);
-                        q = text_udec(q, i ? dg_cs[k] / cn : dg_cx[k], 1);
+                        u32 kk = dg_ck[k] / 1000;
+                        q = text_str(q, " ");
+                        q = text_udec(q, i ? dg_max[k] : kk ? dg_sum[k] / kk : 0, 1);
                     }
                 }
                 q = text_str(q, "  ");  /* over the digits of before */
