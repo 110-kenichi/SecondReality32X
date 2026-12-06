@@ -710,9 +710,11 @@ int lens_frame(u32 s)
         q = text_str(q, "W"); q = text_udec(q, x_sc[0], 1);
         q = text_str(q, " L"); q = text_udec(q, x_sc[1], 1);
         q = text_str(q, " R"); q = text_udec(q, x_sc[2], 1);
-        q = text_str(q, " P"); q = text_udec(q, x_sc[3], 1);
-        q = text_str(q, " O"); q = text_udec(q, n_over, 1);
         text_draw(4, 2 + TEXT_CH, buf);
+        q = buf;
+        q = text_str(q, "P"); q = text_udec(q, x_sc[3], 1);
+        q = text_str(q, " O"); q = text_udec(q, n_over, 1);
+        text_draw(4, 2 + 2 * TEXT_CH, buf);
     }
 #endif
     if (want_flip) {
