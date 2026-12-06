@@ -148,12 +148,14 @@ static u16 t_draw, t_max, t_plz, t_cube, n_over;
  * and the master's average units. F - S apart is what the frame buffer
  * writes cost.
  * The cube draws to the frame buffer; every 64 shown frames its cells go
- * by turns (cj.cm) 0 as they are, 1 the rows' setup only (no steps, no end
- * cells), 2 without the steps of the cells off the right, 3 without the
- * texel read and the store (wrong pictures in 1-3; 2026-12-06 hardware with
- * 1 without the texel read, 2 without the store: R 1120 887 939 816). Line 2: R and ways 0-3,
- * the master's own units' time (U, as dg_tb - dg_ta) per 1000 kept cells
- * of the frame (both CPUs' cells); line 3: X and ways 0-3, U's maximum. */
+ * by turns (cj.cm) 0 as they are, 1 the rows' setup and the clearing (no
+ * steps, no end cells), 2 the setup only, 3 nothing (cube_unit returns:
+ * the job's own cost); wrong pictures in 1-3. Line 2: R and ways 0-3, the
+ * master's own units' time (U, as dg_tb - dg_ta) per 1000 kept cells of
+ * the frame (both CPUs' cells); line 3: U and ways 0-3, U's average.
+ * Hardware 2026-12-06 (R of 0-3): 0, no texel read, no store, neither:
+ * 1120 887 939 816; 0, setup only, no steps off the right, neither: 1059
+ * 336 972 796; the same after hw_div: 992 327 939 801. */
 #ifdef PLZ_DIAG
 static u32 dg_shown, dg_sum[4], dg_n[4], dg_max[4], dg_mu[4], dg_ck[4], dg_units;
 static int dg_scene;
@@ -789,13 +791,9 @@ static RAMCODE void cell_mask(volatile u8 *row, u32 b, u32 m, u32 v)
  * the earliest (SH-2 load-use stall). swap.b puts bh in the low byte
  * (bh = the dist row). The texel needs no extu.b: kuva1 is 1..63
  * (measured over its 16384 bytes, host harness 2026-12-06), so the
- * sign-extending mov.b gives it as it is.
- * PLZ_DIAG: tstep_pairs_nts, the cells without the texel read (texel 1)
- * and without the store (measurement only: wrong pictures; see cj.cm). */
+ * sign-extending mov.b gives it as it is. */
 #define TS_TEX   "mov.b  @(r0,%9),%5\n\t"
-#define TS_NOTEX "mov    #1,%5\n\t"
-#define TS_STORE   "mov.l  %6,@-%3\n\t"
-#define TS_NOSTORE "add    #-4,%3\n\t"
+#define TS_STORE "mov.l  %6,@-%3\n\t"
 #define TS_HEAD(TEX)                                                    \
         "swap.b %0,r0\n\t"                                              \
         "extu.b r0,r0\n\t"                                              \
@@ -859,7 +857,6 @@ NAME(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,      \
 }
 TS_PAIRS_FN(tstep_pairs, TS_TEX, TS_STORE)
 #ifdef PLZ_DIAG
-TS_PAIRS_FN(tstep_pairs_nts, TS_NOTEX, TS_NOSTORE)
 #endif
 
 /* np pairs of TSTEP(SLOT_AH, 0); TSTEP(SLOT_AL, 0): the steps of the
@@ -931,12 +928,8 @@ static RAMCODE void block_row(volatile u8 *row, const cblock *e, u32 color,
         s32 i = 0;
         s32 ie = i0 < i1 ? i0 : i1;     /* the steps that write nothing */
 #ifdef PLZ_DIAG
-        if (cj.cm == 1)                 /* the row's setup only */
+        if (cj.cm == 1 || cj.cm == 2)   /* the row's setup only */
             return;
-        if (cj.cm == 2) {               /* no steps of the cells off the right */
-            d -= ie;
-            i = ie;
-        }
 #endif
 #if defined(__sh__) || defined(__SH2__)
         if (i < ie && (i & 1) != (cnt & 1)) {
@@ -1007,9 +1000,6 @@ static RAMCODE void block_row(volatile u8 *row, const cblock *e, u32 color,
             }
 #endif
 #ifdef PLZ_DIAG
-            if (cj.cm == 3)
-                tstep_pairs_nts(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
-            else
 #endif
             tstep_pairs(&ebx, &ecx, &a, &p, np, hi, edx, kuva, distd, color);
             lo = a & 0xFFFF;
@@ -1056,6 +1046,10 @@ static union { u8 b[4]; u32 w; } keep_from[4], keep_to[4];
 #define CUBE_UNITS ((CUBE_ROWS + CUBE_UNIT_ROWS - 1) / CUBE_UNIT_ROWS)
 static RAMCODE void cube_unit(u32 u)
 {
+#ifdef PLZ_DIAG
+    if (cj.cm == 3)                     /* nothing: the job's own cost */
+        return;
+#endif
     for (int r = (int)u * CUBE_UNIT_ROWS; r < ((int)u + 1) * CUBE_UNIT_ROWS && r < CUBE_ROWS; r++) {
         volatile u8 *row = CUBE_ROW(r) + cj.dx;
         u16 l = 640, rr = 0;            /* clrtau (PLZFILL.C:67) */
@@ -1078,6 +1072,10 @@ static RAMCODE void cube_unit(u32 u)
             e.txy2 = (s32)((u32)b->txy2 + d * (u32)b->tay2);
             block_row(row, &e, cj.color[p], distrow + cj.dd[p], &l, &rr);
         }
+#ifdef PLZ_DIAG
+        if (cj.cm == 2)                 /* no clearing */
+            continue;
+#endif
         s16 *old = old_rows[cj.buf][r];
         int l0 = l, r0 = rr;
         if (l0 < CUBE_X0) l0 = CUBE_X0;
@@ -1550,11 +1548,11 @@ int plz_frame(u32 s)
                     q = text_str(q, " "); q = text_udec(q, dg_max[i], 1);
                     q = text_str(q, " M"); q = text_udec(q, dg_mu[i] / n, 1);
                 } else {                /* lines below 3 are the cube's */
-                    q = text_str(q, i ? "X" : "R");     /* R ways 0-3, X 0-3 */
+                    q = text_str(q, i ? "U" : "R");     /* R ways 0-3, U 0-3 */
                     for (int k = 0; k < 4; k++) {
-                        u32 kk = dg_ck[k] / 1000;
+                        u32 kk = dg_ck[k] / 1000, nn = dg_n[k] ? dg_n[k] : 1;
                         q = text_str(q, " ");
-                        q = text_udec(q, i ? dg_max[k] : kk ? dg_sum[k] / kk : 0, 1);
+                        q = text_udec(q, i ? dg_sum[k] / nn : kk ? dg_sum[k] / kk : 0, 1);
                     }
                 }
                 q = text_str(q, "  ");  /* over the digits of before */
