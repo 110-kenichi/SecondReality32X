@@ -58,6 +58,7 @@ make B=build/p9prof DEFS="-DSTART_PART=9 -DPART_PROF" -j8
 make B=build/p10 DEFS=-DSTART_PART=10 -j8                  # PLZPART から
 make B=build/p10prof DEFS="-DSTART_PART=10 -DPART_PROF" -j8
 make B=build/p10st DEFS="-DSTART_PART=10 -DPART_PROF -DPLZ_SELFTEST" -j8  # キューブの asm を C と照合 (S 不一致/回数)
+make B=build/p10diag DEFS="-DSTART_PART=10 -DPART_PROF -DPLZ_DIAG" -j8   # 64 フレームごとに描き先を FB / SDRAM で交互 (2 行目 F、3 行目 S: 平均 最大 Mマスターの単位数)
 make B=build/p13 DEFS=-DSTART_PART=13 -j8                  # 3DSINFLD から
 make B=build/p13prof DEFS="-DSTART_PART=13 -DPART_PROF" -j8
 make B=build/p13st DEFS="-DSTART_PART=13 -DPART_PROF -DCOMAN_SELFTEST" -j8  # 列の asm を C と照合 (S 不一致 列数)

@@ -136,6 +136,23 @@ static u8 ptau[256];
 static u16 t_draw, t_max, t_plz, t_cube, n_over;
 #endif
 
+/* PLZ_DIAG (hardware measurement build, with PART_PROF): every 64 shown
+ * frames the drawing goes by turns to the frame buffer (F) or to the same
+ * offsets in SDRAM (S: part_work + 64 KB, not shown), the same code. The
+ * overlay's lines 2 / 3: F / S, the scene's average and maximum draw time
+ * and the master's average units. F - S apart is what the frame buffer
+ * writes cost. (The cube's clearing goes wrong for a while after an S turn:
+ * not a fault of the part.) */
+#ifdef PLZ_DIAG
+static u32 dg_shown, dg_sum[2], dg_n[2], dg_max[2], dg_mu[2], dg_units;
+static int dg_scene;
+#define DG_MODE() ((int)(dg_shown >> 6) & 1)
+#define DG_DX()   (DG_MODE() ? (u32)wk + 65536 - 0x24000000u : 0)
+#define DG_UNIT() (dg_units++)
+#else
+#define DG_UNIT() ((void)0)
+#endif
+
 enum { P_WAIT, P_PLZ, P_PLZ_END1, P_PLZ_END2, P_VWAIT, P_VECT, P_DONE };
 static int phase, armed, flip_pending, pal_pending, want_flip, steps_first;
 
@@ -350,6 +367,7 @@ static void init_plz(void)              /* PLZ.C:136-230 */
 static struct {
     s16 a[4], b[4];             /* parameters of the even (A) / odd planes */
     int j0, n, r0, pan;         /* lines j0..j0 + n - 1 from row r0; pan 0 / 2 */
+    u32 dx;                     /* PLZ_DIAG: frame buffer -> SDRAM, else 0 */
 } pj;
 
 /* column g of the frame: rows r0, r0 + 2, ... into lines j0, j0 + 1, ... */
@@ -367,7 +385,7 @@ static RAMCODE void plz_col(u32 g)
     if (!pj.pan) {
         if (g >= 80)
             return;
-        volatile u32 *d = (volatile u32 *)(IMG_LINE(pj.j0) + 4 * g);
+        volatile u32 *d = (volatile u32 *)(IMG_LINE(pj.j0) + 4 * g + pj.dx);
         while (n--) {
             u32 a = (u32)(a1[*a16] + a2[*a4]);
             u32 b = (u32)(b1[*b16] + b2[*b4]);
@@ -378,7 +396,7 @@ static RAMCODE void plz_col(u32 g)
         }
     } else {
         /* X = 4g - 2 .. 4g + 1: [A, B] at 4g - 2 (g >= 1), at 4g (g <= 79) */
-        volatile u16 *d = (volatile u16 *)(IMG_LINE(pj.j0) + 4 * g - 2);
+        volatile u16 *d = (volatile u16 *)(IMG_LINE(pj.j0) + 4 * g - 2 + pj.dx);
         int lo = g >= 1, hi = g <= 79;
         while (n--) {
             u32 a = (u32)(a1[*a16] + a2[*a4]);
@@ -430,10 +448,13 @@ static void plz_draw(void)
         pj.n = n;
         pj.r0 = r0;
         pj.pan = scrl_shown ? 2 : 0;
+#ifdef PLZ_DIAG
+        pj.dx = DG_DX();
+#endif
         split_post(JOB_PLZ, 0, 0, PLZ_COLS);
         pal_ops();
-        u32 w = SPLIT(0, 0, PLZ_COLS, plz_col(u), );
-        SPLIT_REST(w, PLZ_COLS, plz_col(u));
+        u32 w = SPLIT(0, 0, PLZ_COLS, { plz_col(u); DG_UNIT(); }, );
+        SPLIT_REST(w, PLZ_COLS, { plz_col(u); DG_UNIT(); });
     }
     pal_ops();
     plz_lines(j0, n);
@@ -604,6 +625,7 @@ static struct {
     cblock b[MAX_BLOCKS];
     u8 first[6], nb[6], color[6], dd[6];
     int polys, buf;
+    u32 dx;                     /* PLZ_DIAG: frame buffer -> SDRAM, else 0 */
 } cj;
 static int nblocks;
 static cblock eb;                       /* the edges now */
@@ -868,7 +890,7 @@ static union { u8 b[4]; u32 w; } keep_from[4], keep_to[4];
 static RAMCODE void cube_unit(u32 u)
 {
     for (int r = (int)u * CUBE_UNIT_ROWS; r < ((int)u + 1) * CUBE_UNIT_ROWS && r < CUBE_ROWS; r++) {
-        volatile u8 *row = CUBE_ROW(r);
+        volatile u8 *row = CUBE_ROW(r) + cj.dx;
         u16 l = 640, rr = 0;            /* clrtau (PLZFILL.C:67) */
         for (int p = 0; p < cj.polys; p++) {
             const cblock *b = &cj.b[cj.first[p]];
@@ -1012,9 +1034,12 @@ static void draw_frame(int pan)
     }
     cj.polys = polys;
     cj.buf = bb;
+#ifdef PLZ_DIAG
+    cj.dx = DG_DX();
+#endif
     split_post(JOB_PLZ, 1, 0, CUBE_UNITS);
-    u32 w = SPLIT(0, 0, CUBE_UNITS, cube_unit(u), );
-    SPLIT_REST(w, CUBE_UNITS, cube_unit(u));
+    u32 w = SPLIT(0, 0, CUBE_UNITS, { cube_unit(u); DG_UNIT(); }, );
+    SPLIT_REST(w, CUBE_UNITS, { cube_unit(u); DG_UNIT(); });
     cube_lines(pan);
     want_flip = 1;
 }
@@ -1199,6 +1224,9 @@ int plz_frame(u32 s)
 #ifdef PART_PROF
     u16 t0 = frt_read();
 #endif
+#ifdef PLZ_DIAG
+    dg_units = 0;
+#endif
     switch (phase) {
     case P_WAIT:                        /* PLZ.C:80 */
         if (demo_musplus() < 0)
@@ -1292,6 +1320,31 @@ int plz_frame(u32 s)
         q = text_str(q, " F"); q = text_udec(q, SHARED->s_mix_late, 1);
         q = text_str(q, " U"); q = text_udec(q, SHARED->s_underruns, 1);
         text_draw(4, 2, buf);
+#ifdef PLZ_DIAG
+        {
+            int sc = phase == P_VECT, m = DG_MODE();
+            if (sc != dg_scene) {
+                dg_scene = sc;
+                for (int i = 0; i < 2; i++)
+                    dg_sum[i] = dg_n[i] = dg_max[i] = dg_mu[i] = 0;
+            }
+            dg_sum[m] += t_draw;
+            dg_mu[m] += dg_units;
+            dg_n[m]++;
+            if (t_draw > dg_max[m])
+                dg_max[m] = t_draw;
+            dg_shown++;
+            for (int i = 0; i < 2; i++) {
+                u32 n = dg_n[i] ? dg_n[i] : 1;
+                q = buf;
+                q = text_str(q, i ? "S" : "F");
+                q = text_udec(q, dg_sum[i] / n, 1);
+                q = text_str(q, " "); q = text_udec(q, dg_max[i], 1);
+                q = text_str(q, " M"); q = text_udec(q, dg_mu[i] / n, 1);
+                text_draw(4, 2 + (1 + i) * TEXT_CH, buf);
+            }
+        }
+#else
         q = buf;
         q = text_str(q, "P"); q = text_udec(q, t_plz, 1);
         q = text_str(q, " C"); q = text_udec(q, t_cube, 1);
@@ -1301,6 +1354,7 @@ int plz_frame(u32 s)
         q = text_str(q, "/"); q = text_udec(q, ST_PAIRS, 1);
 #endif
         text_draw(4, 2 + TEXT_CH, buf);
+#endif
     }
 #endif
     if (want_flip) {
