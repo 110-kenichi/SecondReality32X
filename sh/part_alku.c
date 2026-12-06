@@ -652,11 +652,13 @@ int alku_frame(u32 steps70)
         /* one line: only image lines 0..24 are free in this layout */
         q = text_str(q, "R"); q = text_udec(q, t_ren, 1);
         q = text_str(q, " X"); q = text_udec(q, t_ren_max, 1);
-        q = text_str(q, " S"); q = text_udec(q, n_spur, 1);
-        /* the mixer (as RAYSCRL's line 5): F buffers the interrupt mixed,
-         * U tick records missing */
+        /* (S, the VBlanks showing a buffer no flip chose, was 0 on
+         * hardware 2026-12-06 and makes room here) the mixer: F buffers
+         * the interrupt mixed (as RAYSCRL's line 5), U tick records
+         * missing, M the longest buffer's mixing */
         q = text_str(q, " F"); q = text_udec(q, SHARED->s_mix_late, 1);
         q = text_str(q, " U"); q = text_udec(q, SHARED->s_underruns, 1);
+        q = text_str(q, " M"); q = text_udec(q, SHARED->s_mix_max, 1);
         text_draw(4, 2, buf);
 #endif
         video_flip_request();
