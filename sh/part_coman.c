@@ -96,6 +96,7 @@ static struct {
     s16 hide;                           /* vbuf rows below the image: 10 + startrise */
     u8 buf;
     s16 xs[COLS], ys[COLS];             /* xa & ~1, ya & ~1 */
+    const s8 *t;                        /* wt (COMAN_DIAG: by turns) */
 } cj;
 static u8 ctop[2][COLS];                /* the buffer's top row of a column (200: none) */
 
@@ -104,6 +105,9 @@ static s16 rot, rot2, xwav, ywav;
 
 #ifdef PART_PROF
 static u16 t_draw, t_max, n_over;
+#endif
+#ifdef COMAN_DIAG       /* with PART_PROF: line 3 T / C, avg and max */
+static u32 dg_m, dg_n_all, dg_sum[2], dg_n[2], dg_max[2];
 #endif
 
 enum { P_WAIT, P_RUN, P_DONE };
@@ -199,7 +203,7 @@ static RAMCODE void column(u32 a)
     ca.xs = (u32)(s32)cj.xs[a];
     ca.ys = (u32)(s32)cj.ys[a];
     ca.p = FB16(199 + cj.hide) + a;
-    ca.t = wt;
+    ca.t = cj.t;
     ca.blk = blk;
 #if defined(__sh__) || defined(__SH2__)
     volatile u16 *p = (volatile u16 *)coman_col_asm(&ca);
@@ -277,6 +281,14 @@ static void draw(void)
     cj.yw = (u16)ywav;
     cj.hide = (s16)(10 + startrise);
     cj.buf = (u8)bb;
+    cj.t = wt;
+#ifdef COMAN_DIAG
+    /* measurement: the table cache-through (0, as wt) or cached (1) by
+     * turns, frame by frame */
+    dg_m = dg_n_all++ & 1;
+    if (dg_m)
+        cj.t = (const s8 *)part_work;
+#endif
     for (int a = 0; a < COLS; a++) {
         cj.xs[a] = (s16)(col_xa(a) & ~1);
         cj.ys[a] = (s16)(col_ya(a) & ~1);
@@ -469,7 +481,16 @@ int coman_frame(u32 s)
     if (t_draw > 12000)
         n_over++;
     {
-        for (int y = 2; y < 2 + 2 * TEXT_CH; y++) {
+#ifdef COMAN_DIAG
+        dg_sum[dg_m] += t_draw;
+        dg_n[dg_m]++;
+        if (t_draw > dg_max[dg_m])
+            dg_max[dg_m] = t_draw;
+#define COMAN_PROF_LINES 3
+#else
+#define COMAN_PROF_LINES 2
+#endif
+        for (int y = 2; y < 2 + COMAN_PROF_LINES * TEXT_CH; y++) {
             volatile u32 *d = (volatile u32 *)IMG_LINE(y);
             for (int i = 0; i < IMG_W / 4; i++)
                 d[i] = 0;
@@ -489,6 +510,15 @@ int coman_frame(u32 s)
         q = text_str(q, " "); q = text_udec(q, ST_COLS, 1);
 #endif
         text_draw(4, 2 + TEXT_CH, buf);
+#ifdef COMAN_DIAG
+        q = buf;
+        for (int i = 0; i < 2; i++) {
+            q = text_str(q, i ? " C" : "T");
+            q = text_udec(q, dg_sum[i] / (dg_n[i] ? dg_n[i] : 1), 1);
+            q = text_str(q, " "); q = text_udec(q, dg_max[i], 1);
+        }
+        text_draw(4, 2 + 2 * TEXT_CH, buf);
+#endif
     }
 #endif
     video_flip_request();
