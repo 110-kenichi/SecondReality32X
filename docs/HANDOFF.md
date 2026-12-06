@@ -1,0 +1,134 @@
+# 引き継ぎ (2026-12-06 時点)
+
+この作業を引き継ぐ人・エージェント (Claude に限らない) が最初に読む文書。
+ここと `AGENTS.md` (作業ルール)、`docs/design.md` (設計)、`docs/parts.md`
+(パートの計画と状態)、`docs/sound.md` (音楽の仕組み) だけで作業を続けられるように
+書いてある。リポジトリの外の文書・会話の記録には頼らない。
+
+## 1. 何を作っているか
+
+Second Reality (Future Crew, 1993、PC/DOS) のメガドライブ + 32X 移植。
+NTSC 60Hz、320x200 8bpp。68000 が音楽のシーケンス、スレーブ SH2 が PWM で合成、
+SH2 2 基で描画。詳細は `docs/design.md`。
+
+関係するリポジトリ:
+
+| もの | 場所 | 使い方 |
+|---|---|---|
+| このリポジトリ | https://github.com/110-kenichi/SecondReality32X (非公開、ブランチ `main`) | 作業・push 先 |
+| 原作ソース | 公開の Amiga 版リポジトリ https://github.com/110-kenichi/SecondReality-AGA の `reference/SecondReality/` (ローカルでは `D:\OpenCode\SecondReality-A1200`) | 値・処理の根拠 (ファイル名と行番号) |
+| C++ 版 | https://github.com/XorJS/SecondRealityPlusPlus (`Parts/...cpp`、`main.cpp`) | 値・処理の根拠 |
+| Amiga (A1200) 版 | 上の公開リポジトリの `src/m2/` | 参考実装。性能の工夫と実機で起きたことの記録。数値の根拠にはしない |
+
+**公開の Amiga 版リポジトリに、この 32X 移植の存在が分かる内容を push しない**
+(このリポジトリは非公開)。Amiga 版の改善候補は Amiga 版のファイル名と行番号だけで
+`SecondReality-AGA/docs/IMPROVEMENTS.md` に書いてある (`docs/amiga-improvements.md`)。
+
+## 2. ユーザーとの進め方
+
+- 返答・報告は日本語。
+- 実機確認はユーザーがする。報告には「試す ROM のパス」と「見てほしい点」を書く。
+  エージェントは ares での確認と、計測ビルドの数値の読み取りまで。
+- 値の根拠 (原作 / C++ 版 / 実測) を必ず示す。タイミングの値を変えるときは
+  先に 4 点 (原作 / C++ / 実測と方法 / 案と理由) を示して承認を得る (AGENTS.md)。
+- 同じ計測を何度も繰り返す前に、何を確かめるのかを一言説明する
+  (説明なしにエミュレータを何度も起動して、ユーザーから問われたことがある)。
+- ユーザーが送る写真 (実機の画面) は読んでよいが、縮小 (グレースケール、
+  1100px 以下) した写しを 1 回読み、写しは消す。ares のキャプチャは画像として
+  読まず、Python で数値に直す (AGENTS.md「画像・スクリーンショット」)。
+- push は確認が済んで、ユーザーが求めたとき、または区切りのとき。PR は作らない。
+
+## 3. ビルドと実行
+
+WSL (Ubuntu) に marsdev を `/opt/toolchains/mars` に入れてある。リポジトリの
+ルートで (Windows からは `wsl -- bash -c "cd /mnt/d/OpenCode/SecondReality32X && make -j8"`):
+
+```sh
+make -j8                                                   # build/sr32x.32x (通しのデモ)
+make B=build/p12 DEFS=-DSTART_PART=12 -j8                  # RAYSCRL から始める
+make B=build/p12prof DEFS="-DSTART_PART=12 -DPART_PROF" -j8   # 同、計測表示つき
+make B=build/p8  DEFS=-DSTART_PART=8 -j8                   # MNTSCRL から
+make B=build/p8prof  DEFS="-DSTART_PART=8 -DPART_PROF" -j8
+make B=build/test DEFS=-DTESTPAT -j8                       # テスト画面 (README)
+```
+
+- パート番号は `common/parts.h` (例 5 TUNNELI、8 MNTSCRL、11 MINVBALL、12 RAYSCRL、
+  16 ENDLOGO、17 ENDSCRL)。
+- DEFS は依存関係に入らないので、DEFS ごとに別の `B=` を使う (または `make clean`)。
+- エミュレータ: ares v148 (`D:\OpenCode\tools\ares\ares-v148\ares.exe`)。
+  `ares.exe --system "Mega 32X" --no-file-prompt <rom>`。
+  画面の保存は `tools/ares-capture.ps1 -Rom <rom> -Seconds N`、解析は
+  `tools/analyze_capture.py` などの Python。作業ファイルは `build/` (git 管理外) に置き、
+  使い終わったら消す。
+- 実機: ユーザーが `build/<名前>/sr32x.32x` をフラッシュカートで動かす。
+
+## 4. 実機の計測 (`-DPART_PROF`)
+
+ares の SH2 は速さが実機と違うので、速さは実機の計測ビルドの表示で判断する。
+単位はどれも SH2 の FRT カウント (1.39µs、**12000 ≒ 1 VBlank**)。
+パートごとに画面の左上 (RAYSCRL は文字の無い y 135 付近) に出す。
+
+RAYSCRL (`sh/part_rayscrl.c` の PART_PROF 部分):
+
+| 行 | 表示 | 意味 |
+|---|---|---|
+| 1 | W R S | W フリップ待ち、R もう一方のバッファへの反映、S このフレームのステップ |
+| 2 | P O R M F | P 段階、O/R 音楽のオーダー/行、M musplus+32、F フェード |
+| 3 | X C M | X S の最大 (12000 未満なら毎フレーム描画)、C 前フレームのログ件数、M 印付けの時間 |
+| 4 | T P V | T 最後の scr 全体、P そのうちマスターの分、V スレーブの分 |
+| 5 | K L Z F | K マスターのログ件数、L スレーブの件数、Z スレーブの取った単位、F 割り込みが合成したバッファ数 (0 が良い) |
+
+MNTSCRL もほぼ同じ (`sh/part_mntscrl.c` の PART_PROF 部分)。テスト画面の表示は README。
+
+## 5. 現在の状態
+
+### パート (順は `docs/parts.md`)
+
+| パート | 状態 |
+|---|---|
+| BEGLOGO、ENDLOGO、ENDSCRL、曲の切り替え | 済み |
+| MINVBALL、TUNNELI | 済み・実機確認済み |
+| MNTSCRL | 済み。2026-12-05 実機で毎フレーム・音も問題なし。その後ミキサーを変えた (下) ので **音の再確認待ち** (`build/p8`) |
+| RAYSCRL | 済み。消し残りは解消 (ユーザー確認 2026-12-05)。剣の柄が最大の場面の重さを直し、実機 X 9982 (場面) / 10480 (パートの終わり)、F 0、T 2394。**滑らかさの目視確認待ち** (`build/p12`) |
+| PAM 以降 | 未着手 |
+
+### 最近の変更 (新しい順)
+
+| コミット | 内容 |
+|---|---|
+| d0a303f | RAYSCRL: 項目でなく文字の画素をログに記録し、反映時にページの値 (今の窓か、前の窓 prevwin) で書く。項目ごとの値の保持をやめた |
+| 872b60b | split.h: スレーブが単位の合間に音の 1 片 (64 サンプル) を合成 (`SPLIT_MIX`、マスターに 4 単位以上残っているとき) |
+| d17d2fb | スレーブのループ: ジョブを先に、合成は 64 サンプルずつ (`mixer_poll_piece`)。`mixer_poll` は廃止 |
+| 49ceebb | Amiga 版の改善候補を公開リポジトリへ (`docs/amiga-improvements.md`) |
+| 5d21c78 / fd49eb3 | 32X のフレームバッファは 1 バイトの 0x00 書き込みを無視する。RAYSCRL は色 0 を未使用の色番号 181 (ZERO_IDX、RGB は色 0 の写し) で書く |
+
+### 実機で分かった、エミュレータでは分からないこと
+
+AGENTS.md に詳しい。要点:
+- VDP の auto fill は 256 ワードの区切りをまたがない (ares はまたぐ)。
+- フレームバッファへの 1 バイトの 0x00 書き込みは無視される (ares も同じ。
+  `md/m32x/bus-internal.cpp`)。
+- ROM を毎フレーム大量に読むと非常に遅い。表は SDRAM に作り直す。
+- スレーブの合成がジョブの途中に割り込むと、マスターが待つ。
+
+### PC での検証 (リポジトリに入っていない)
+
+RAYSCRL の「変わった画素だけ書く」方式は、PC 上で `sh/part_rayscrl.c` を
+スタブ (`hw.h`、`split.h`、`mixer.h` などの PC 版) と一緒にコンパイルし、
+原作どおり毎回全項目を書く参照 (WATER/ROUTINES.ASM putrouts1 と DEMO.PAS:183-185 の
+move) と毎フレーム画面を比べて確かめた (スレーブの取る単位や遅れて来るジョブは
+乱数で変える。色 0 と 181 は同じとみなす)。この仕組みはリポジトリに無いので、
+同じ方式を変えるときは作り直す必要がある。リポジトリに入れるのは今後の課題。
+
+## 6. 次にやること
+
+1. ユーザーの確認を待つ: `build/p12` (RAYSCRL の柄の場面の滑らかさ) と
+   `build/p8` (MNTSCRL の音に途切れ・雑音が無いか)。確認が出たら `docs/parts.md`
+   の 7 行目を「実機確認済み」にする。
+2. PAM (`reference/SecondReality/PAM/`、FLI 再生 + パレットフェード、PRAX4.FLI
+   335 KB)。移植の前に Amiga 版 `src/m2/parts/pam.c` を読み、実機で起きたこと・
+   工夫を取り入れるか判断して報告に書く。
+3. その後 ALKU、LNS&ZOOM / PLZPART / 3DSINFLD … (`docs/parts.md` の順)。
+
+既知の小さな点: MNTSCRL で背景 + 値がちょうど 128 になる画素が 1 つあり得る
+(色番号の折り返し)。目に見える問題は報告されていないので変えていない。
