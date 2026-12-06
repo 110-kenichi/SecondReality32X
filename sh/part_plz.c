@@ -375,8 +375,30 @@ static struct {
     u32 dx;                     /* PLZ_DIAG: frame buffer -> SDRAM, else 0 */
 } pj;
 
+#ifdef PLZ_SELFTEST
+/* the SH-2 code against the C (cache-through counters: both CPUs draw) */
+static u32 st_bad, st_pairs;
+#define ST_BAD   (*(volatile u32 *)((u32)&st_bad | 0x20000000))
+#define ST_PAIRS (*(volatile u32 *)((u32)&st_pairs | 0x20000000))
+#endif
+
+#if defined(__sh__) || defined(__SH2__)
+/* sh/plz_col.S */
+typedef struct {
+    const s16 *a16, *a4;
+    const s8 *a1, *a2;
+    const s16 *b16, *b4;
+    const s8 *b1, *b2;
+    volatile void *d;
+    u32 n, pan;
+} plz_col_args;
+void plz_col_asm(const plz_col_args *a);
+#endif
+
 /* column g of the frame, its rows i0..i1 - 1 (rows r0 + 2i into lines
- * j0 + i) */
+ * j0 + i). Columns with both halves on screen go to sh/plz_col.S (the
+ * same steps; hardware p10diag 2026-12-06: the plasma's time is these
+ * rows, F 9855 average after the table split) */
 static RAMCODE void plz_col(u32 g, int i0, int i1)
 {
     int s16i = pj.a[1] + 320 - 4 * (int)g + pj.r0 + 2 * i0;
@@ -392,6 +414,34 @@ static RAMCODE void plz_col(u32 g, int i0, int i1)
     const s8 *b1 = psini + pj.b[0] + 8 * (int)g;
     const s8 *b2 = psini + pj.b[2] + 320 - 4 * (int)g + 2 * pj.r0 + 4 * i0;
     int n = i1 - i0;
+#if defined(__sh__) || defined(__SH2__)
+    if (n > 0 && (pj.pan ? g >= 1 && g <= 79 : g < 80)) {
+        plz_col_args ar;
+        ar.a16 = a16; ar.a4 = a4; ar.a1 = a1; ar.a2 = a2;
+        ar.b16 = b16; ar.b4 = b4; ar.b1 = b1; ar.b2 = b2;
+        ar.d = pj.pan ? (volatile void *)(IMG_LINE(pj.j0 + i0) + 4 * g - 2 + pj.dx)
+                      : (volatile void *)(IMG_LINE(pj.j0 + i0) + 4 * g + pj.dx);
+        ar.n = (u32)n;
+        ar.pan = (u32)pj.pan;
+        plz_col_asm(&ar);
+#ifdef PLZ_SELFTEST
+        {
+            volatile u8 *q = (volatile u8 *)ar.d;
+            u32 bad = 0;
+            for (int i = 0; i < n; i++, q += IMG_W) {
+                u32 a = (u32)(a1[a16[i]] + a2[4 * i + a4[i]]);
+                u32 b = (u32)(b1[b16[i]] + b2[4 * i + b4[i]]);
+                if (q[0] != (u8)a || q[1] != (u8)b || q[2] != (u8)a || q[3] != (u8)b)
+                    bad = 1;
+            }
+            ST_PAIRS = ST_PAIRS + 1;
+            if (bad)
+                ST_BAD = ST_BAD + 1;
+        }
+#endif
+        return;
+    }
+#endif
     if (!pj.pan) {
         if (g >= 80)
             return;
@@ -787,13 +837,6 @@ tstep_pairs(u32 *ebx, u32 *ecx, u32 *a, volatile u32 **p, u32 np, u32 hi,
 }
 #endif
 
-#ifdef PLZ_SELFTEST
-/* the SH-2 pairs against the C steps on the cells they write (cache-
- * through counters: both CPUs draw) */
-static u32 st_bad, st_pairs;
-#define ST_BAD   (*(volatile u32 *)((u32)&st_bad | 0x20000000))
-#define ST_PAIRS (*(volatile u32 *)((u32)&st_pairs | 0x20000000))
-#endif
 
 /* PLZA.ASM:79-191: one row of a face with the edge state e into the frame
  * buffer row; [l, r] the row's ctau */
