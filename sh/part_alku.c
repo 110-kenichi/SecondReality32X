@@ -15,8 +15,10 @@
  * is fetched ahead each 4 steps (MAIN.C:405-409). Seen: rows 50..349 show
  * picture pixels a..a+319, the rest colour 0. Here (320x200, the 400-line
  * parts at half height, design doc): picture row k on line 25 + k, pixels
- * a..a+319, from an SDRAM copy (ROM is too slow to read each step,
- * AGENTS.md), drawn whole into the back buffer at each step.
+ * a..a+319: the picture is put in both frame buffers once and moved with
+ * the line table, as the original moves the display start (see "the
+ * screen" below; 2026-12-06 hardware: drawing the window whole each step
+ * took up to 19000 FRT counts, more than a VBlank).
  *
  * Text: colours 64..255 are the picture colour with the text level in bits
  * 6-7 (font values 1..3 -> 0x40, 0x80, 0xC0, MAIN.C:169-182; palette2,
@@ -92,7 +94,13 @@ static int fonap[256], fonaw[256];
 static u32 frame_count;
 static int a, p, f, aa, tptr, page, fi, disp_a;
 static int lc;                          /* state machine position */
-static int dirty, text_on, pal_new, flip_pending, done;
+static int text_on, pal_new, flip_pending, done;
+static u32 txt_ver;                     /* +1 at each change of the text map */
+static s16 tlo[TXT_H], thi[TXT_H];      /* text map: first, last column a row */
+static int bb;                          /* the back buffer (0, 1) */
+static int st_w[2];                     /* a buffer's window: picture x of X 0 */
+static u32 st_v[2];                     /* its text (txt_ver) */
+static s16 sp_lo[2][TXT_H], sp_hi[2][TXT_H];    /* its text: picture x */
 #ifdef PART_PROF
 static u16 t_ren, t_ren_max;
 static u32 n_spur;          /* VBlanks showing the buffer no flip chose */
@@ -116,7 +124,7 @@ static void text_clear(void)
     for (int i = 0; i < TXT_H * 320 / 4; i++)
         d[i] = 0;
     text_on = 0;
-    dirty = 1;
+    txt_ver++;
 }
 
 /* one level v (1..3) at screen X, 400-line row y: ORed into the field of
@@ -136,8 +144,18 @@ static void text_finish(void)
         u32 e = ltx[i] & 3, o = (ltx[i] >> 2) & 3;
         ltx[i] = (u8)(((e + o + 1) >> 1) << 6);
     }
+    for (int r = 0; r < TXT_H; r++) {
+        const u8 *t = ltx + r * 320;
+        int lo = 0, hi = 319;
+        while (lo < 320 && !t[lo])
+            lo++;
+        while (hi >= lo && !t[hi])
+            hi--;
+        tlo[r] = (s16)lo;
+        thi[r] = (s16)hi;               /* none: lo > hi */
+    }
     text_on = 1;
-    dirty = 1;
+    txt_ver++;
 }
 
 static int text_width(const char *t)    /* MAIN.C:297, 329 */
@@ -211,7 +229,6 @@ static int scroll_step(void)
     disp_a = a;                         /* cop_start, cop_scrl */
     a++;
     p ^= 1;
-    dirty = 1;
     return 1;
 }
 
@@ -342,7 +359,130 @@ static int run(void)
     }
 }
 
-/* the window at disp_a into the back buffer (lines 25..174) */
+/* ---- the screen: the picture in the frame buffer, moved by the line table
+ * (the original's display start, MAIN.C:403) ----
+ *
+ * Back buffer layout while ALKU runs (bytes):
+ *   0x000          line table
+ *   0x200          image lines 0..24, own lines (colour 0; the measurement
+ *                  overlay is drawn there, IMG_LINE)
+ *   ROWB(k)        picture row k: picture x at ROWB(k) + o + x, o = the
+ *                  buffer's index (a line starts at a word address, so
+ *                  buffer 0 shows even windows, buffer 1 odd ones)
+ *   ABLACK         one line of colour 0 (image lines 175..199, the border)
+ * Each scroll step only the line table changes, and the text, which stays
+ * at its screen place, is rewritten where it was or is (the columns of its
+ * rows). The two buffers take the steps in turn as the original's two
+ * pages (p ^= 1, MAIN.C:410). A buffer whose parity is not the window's
+ * shows the window one pixel to the side until the other buffer is shown
+ * (only when a call has two steps or a text change between them).
+ */
+#define ROW_STRIDE    648                         /* 1 + 640, rounded to 8 */
+#define ROWB(k)       (IMG_BYTE + PIC_TOP * IMG_W + (u32)(k) * ROW_STRIDE)
+#define ABLACK        ROWB(PIC_H)                 /* 105712, +320 < 128K */
+
+static u16 line_word(int k, int o, int w)
+{
+    return (u16)((ROWB(k) + (u32)o + (u32)w) >> 1);
+}
+
+/* the back buffer (index b) set up with the picture, window b, no text */
+static void layout_init(int b)
+{
+    volatile u16 *lt = MARS_FRAMEBUFFER;
+    video_fill(0);                              /* lines 0..24 */
+    for (int i = 0; i < 256; i++) {
+        int y = i - IMG_TOP;
+        if (y >= 0 && y < PIC_TOP)
+            lt[i] = (u16)((IMG_BYTE + (u32)y * IMG_W) >> 1);
+        else if (y >= PIC_TOP && y < PIC_TOP + PIC_H)
+            lt[i] = line_word(y - PIC_TOP, b, b);
+        else
+            lt[i] = (u16)(ABLACK >> 1);
+    }
+    for (int k = 0; k < PIC_H; k++) {
+        volatile u16 *d = (volatile u16 *)(0x24000000 + ROWB(k));
+        const u8 *s = pic + k * PIC_W;
+        if (b == 0) {
+            for (int i = 0; i < PIC_W / 2; i++)
+                d[i] = (u16)(s[2 * i] << 8 | s[2 * i + 1]);
+            for (int i = PIC_W / 2; i < ROW_STRIDE / 2; i++)
+                d[i] = 0;
+        } else {
+            d[0] = s[0];
+            for (int i = 1; i < PIC_W / 2; i++)
+                d[i] = (u16)(s[2 * i - 1] << 8 | s[2 * i]);
+            d[PIC_W / 2] = (u16)(s[PIC_W - 1] << 8);
+            for (int i = PIC_W / 2 + 1; i < ROW_STRIDE / 2; i++)
+                d[i] = 0;
+        }
+    }
+    volatile u32 *z = (volatile u32 *)(0x24000000 + ABLACK);
+    for (int i = 0; i < IMG_W / 4; i++)
+        z[i] = 0;
+    st_w[b] = b;
+    for (int r = 0; r < TXT_H; r++) {
+        sp_lo[b][r] = 1;
+        sp_hi[b][r] = 0;
+    }
+}
+
+/* picture x .. as shown with window w: picture | text */
+static u32 px(const u8 *s, const u8 *t, int x, int w)
+{
+    u32 v = (x >= 0 && x < PIC_W) ? s[x] : 0;
+    int sx = x - w;
+    if (text_on && sx >= 0 && sx < 320)
+        v |= t[sx];
+    return v;
+}
+
+/* the back buffer (index b) to window disp_a and the current text. 16-bit
+ * writes (a byte write of 0 is lost, AGENTS.md) */
+static void update(int b)
+{
+    int w = disp_a;
+    if ((w & 1) != b)
+        w = w > 0 ? w - 1 : w + 1;
+    volatile u16 *lt = MARS_FRAMEBUFFER;
+    for (int k = 0; k < PIC_H; k++)
+        lt[IMG_TOP + PIC_TOP + k] = line_word(k, b, w);
+    for (int r = 0; r < TXT_H; r++) {
+        int nlo = 1, nhi = 0;
+        if (text_on && tlo[r] <= thi[r]) {
+            nlo = w + tlo[r];
+            nhi = w + thi[r];
+        }
+        int lo = nlo, hi = nhi;
+        if (sp_lo[b][r] <= sp_hi[b][r]) {   /* and where the text was */
+            if (lo > hi) {
+                lo = sp_lo[b][r];
+                hi = sp_hi[b][r];
+            } else {
+                if (sp_lo[b][r] < lo) lo = sp_lo[b][r];
+                if (sp_hi[b][r] > hi) hi = sp_hi[b][r];
+            }
+        }
+        sp_lo[b][r] = (s16)nlo;
+        sp_hi[b][r] = (s16)nhi;
+        if (lo > hi)
+            continue;
+        int k = r + TXT_TOP - PIC_TOP;
+        u32 base = ROWB(k) + (u32)b;            /* byte of picture x 0 */
+        u32 a0 = (base + (u32)lo) & ~1u, a1 = base + (u32)hi;
+        const u8 *s = pic + k * PIC_W, *t = ltx + r * 320;
+        volatile u16 *d = (volatile u16 *)(0x24000000 + a0);
+        for (u32 ad = a0; ad <= a1; ad += 2) {
+            int x = (int)(ad - base);
+            *d++ = (u16)(px(s, t, x, w) << 8 | px(s, t, x + 1, w));
+        }
+    }
+    st_w[b] = w;
+    st_v[b] = txt_ver;
+}
+
+/* at the end: the window at disp_a into the back buffer in the usual
+ * layout (lines 25..174), for the parts after ALKU */
 static void render(void)
 {
     u32 sh = (u32)(disp_a & 3) * 8;
@@ -434,10 +574,10 @@ void alku_init(void)
         demo_dac[i] = dac[i] = fade1[i];
     demo_dac_upload();
     for (int k = 0; k < 2; k++) {
-        video_fill(0);
-        video_set_border(0);
+        layout_init(k);
         video_flip();
     }
+    bb = 0;
     text_clear();
     a = p = f = aa = tptr = 0;
     disp_a = 0;
@@ -446,7 +586,8 @@ void alku_init(void)
     cop_fadepal = 0;
     do_pal = cop_dofade = 0;
     lc = 0;
-    dirty = 1;
+    for (int k = 0; k < 2; k++)
+        st_v[k] = txt_ver;
     pal_new = flip_pending = done = 0;
 #ifdef PART_PROF
     t_ren_max = 0;
@@ -459,6 +600,7 @@ int alku_frame(u32 steps70)
     if (flip_pending) {
         video_flip_wait();
         flip_pending = 0;
+        bb ^= 1;
     }
 #ifdef PART_PROF
     if (!flip_pending && video_fs_mismatch())
@@ -496,11 +638,11 @@ int alku_frame(u32 steps70)
         video_set_palette(tp, 1, 2);    /* overlay readable (measurement) */
 #endif
     }
-    if (dirty) {
+    if (!done && (st_w[bb ^ 1] != disp_a || st_v[bb ^ 1] != txt_ver)) {
 #ifdef PART_PROF
         u16 t0 = frt_read();
 #endif
-        render();
+        update(bb);
 #ifdef PART_PROF
         t_ren = (u16)(frt_read() - t0);
         if (t_ren > t_ren_max)
@@ -514,17 +656,19 @@ int alku_frame(u32 steps70)
 #endif
         video_flip_request();
         flip_pending = 1;
-        /* the other buffer gets the same picture at the next call: both
-         * buffers hold what is seen (2026-12-06 hardware: the opening
-         * texts sometimes went black for a moment; the other buffer was
-         * still without the text. Not reproduced in ares, whose window
-         * captures go black now and then even on a still picture; as
-         * BEGLOGO draws both buffers) */
-        dirty = dirty == 1 ? 2 : 0;
     }
-    if (done && flip_pending) {
-        video_flip_wait();
-        flip_pending = 0;
+    if (done) {
+        if (flip_pending) {
+            video_flip_wait();
+            flip_pending = 0;
+        }
+        for (int k = 0; k < 2; k++) {       /* the usual layout again */
+            video_fill(0);
+            video_set_border(0);
+            video_std_lines();
+            render();
+            video_flip();
+        }
     }
     return done;
 }

@@ -33,5 +33,6 @@ void video_flip(void);              /* request + wait */
 int  video_fs_mismatch(void);       /* measurement: shown buffer != last flip */
 void video_fill(u8 c);              /* back buffer image = c (VDP fill) */
 void video_set_border(u8 c);        /* back buffer border line = c */
+void video_std_lines(void);         /* back buffer line table = the layout above */
 
 #endif

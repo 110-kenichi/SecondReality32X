@@ -2,7 +2,9 @@
 
 static u16 cur_fs;
 
-static void setup_buffer(void)
+/* the back buffer's line table for the layout above (a part that moves
+ * the lines, ALKU, puts it back with this) */
+void video_std_lines(void)
 {
     volatile u16 *fb = MARS_FRAMEBUFFER;
     /* line table: word addresses */
@@ -13,6 +15,11 @@ static void setup_buffer(void)
     }
     for (int i = DISP_H; i < 256; i++)
         fb[i] = BLACK_BYTE >> 1;
+}
+
+static void setup_buffer(void)
+{
+    video_std_lines();
     /* image and black line */
     volatile u32 *p = (volatile u32 *)(0x24000000 + IMG_BYTE);
     for (u32 i = 0; i < (IMG_W * IMG_H + IMG_W) / 4; i++)
