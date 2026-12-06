@@ -156,11 +156,31 @@ enum { P_START, P1_WAIT, P1, P2_WAIT, P2, P2_END, P3, P_DONE };
 
 /* ---- palettes ---- */
 
+/* colours pal_lo..pal_hi - 1 changed since the last upload; a fade row
+ * already in the DAC is not made again (fade_x, fade2_x) */
+static int pal_lo, pal_hi, fade_x, fade2_x;
+
 static void dac_set(const u8 *p, int first, int n)   /* setpalarea */
 {
     for (int i = 0; i < n * 3; i++)
         demo_dac[first * 3 + i] = p[i];
+    if (!pal_pending || first < pal_lo)
+        pal_lo = first;
+    if (!pal_pending || first + n > pal_hi)
+        pal_hi = first + n;
     pal_pending = 1;
+}
+
+/* demo_dac_upload for the changed colours only (in the frame's time
+ * before the drawing; 2026-12-06 hardware: the final fade over 12000) */
+static void dac_upload_changed(void)
+{
+    static u16 pal[256];
+    for (int i = pal_lo; i < pal_hi; i++) {
+        const u8 *c = &demo_dac[i * 3];
+        pal[i] = (u16)((c[0] >> 1) | (c[1] >> 1) << 5 | (c[2] >> 1) << 10);
+    }
+    video_set_palette(pal + pal_lo, pal_lo, pal_hi - pal_lo);
 }
 
 /* fade2 row x (MAIN.C:363-372) into colours 64..255. n / 31 as
@@ -168,6 +188,9 @@ static void dac_set(const u8 *p, int first, int n)   /* setpalarea */
 static void pal_fade2(int x)
 {
     static u8 p[192 * 3];
+    if (x == fade2_x)
+        return;
+    fade2_x = x;
     u32 m = (u32)(31 - x) * 2115;
     for (int y = 64 * 3, a = 0; y < 256 * 3; y++) {
         p[y - 64 * 3] = (u8)(palette[y] - ((palette[a] * m) >> 16));
@@ -182,6 +205,9 @@ static void pal_fade2(int x)
 static void pal_fade(int x)
 {
     static u8 p[64 * 3];
+    if (x == fade_x)
+        return;
+    fade_x = x;
     for (int y = 0; y < 64 * 3; y++) {
         int a;
         if (x < 64) {
@@ -302,11 +328,14 @@ static RAMCODE void rot_row(u32 r)
     const u8 *src = rot.src;
     const u16 *off = rot.off;
     volatile u32 *d = (volatile u32 *)IMG_LINE(r);
-    for (int c = 0; c < ZOOMXW; c += 2) {
-        u32 t0 = src[(base + off[c]) & 0xFFFF];
-        u32 t1 = src[(base + off[c + 1]) & 0xFFFF];
-        *d++ = t0 * 0x01010000u | t1 * 0x0101u;
+#define ROT_PAIR(k) do {                                                        u32 t0 = src[(base + off[2 * (k)]) & 0xFFFF];                           u32 t1 = src[(base + off[2 * (k) + 1]) & 0xFFFF];                       u32 v = t0 << 16 | t1;              /* 00 t0 00 t1 */                   d[k] = v | v << 8;                  /* t0 t0 t1 t1 */               } while (0)
+    for (int c = 0; c < ZOOMXW / 8; c++, off += 8, d += 4) {
+        ROT_PAIR(0);
+        ROT_PAIR(1);
+        ROT_PAIR(2);
+        ROT_PAIR(3);
     }
+#undef ROT_PAIR
 }
 
 static u32 job_units(u32 j)
@@ -461,6 +490,7 @@ void lens_init(void)
     phase = P_START;
     armed = 0;
     flip_pending = pal_pending = 0;
+    fade_x = fade2_x = -1;
     g_n = 0;
 #ifdef PART_PROF
     t_max = 0;
@@ -498,7 +528,7 @@ int lens_frame(u32 s)
         bb ^= 1;
     }
     if (pal_pending) {                      /* with the drawing just shown */
-        demo_dac_upload();
+        dac_upload_changed();
         pal_pending = 0;
     }
 #ifdef PART_PROF
