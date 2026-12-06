@@ -1168,6 +1168,23 @@ static void vect_start(void)
     want_flip = 0;
 }
 
+/* the part's own line table (and frame buffer use) back to the usual
+ * layout for the next part, both buffers black (2026-12-06 hardware:
+ * MINVBALL after PLZPART showed slanted lines: the cube's 324-byte rows) */
+static void std_layout(void)
+{
+    if (flip_pending) {
+        video_flip_wait();
+        flip_pending = 0;
+    }
+    for (int k = 0; k < 2; k++) {
+        video_fill(0);
+        video_set_border(0);
+        video_std_lines();
+        video_flip();
+    }
+}
+
 int plz_frame(u32 s)
 {
     if (flip_pending) {
@@ -1234,6 +1251,7 @@ int plz_frame(u32 s)
     case P_VECT:
         if (demo_musplus_reached(&armed, -5)) {   /* :119-120 */
             phase = P_DONE;
+            std_layout();
             return 1;
         }
         page = (page + 1) % 6;          /* :121 swappage */

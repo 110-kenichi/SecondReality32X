@@ -387,6 +387,23 @@ void coman_init(void)
     flip_pending = 0;
 }
 
+/* the part's own line table (and frame buffer use) back to the usual
+ * layout for the next part, both buffers black (the moved black line;
+ * the spare lines wrote over the usual one: COMAN_BLACK) */
+static void std_layout(void)
+{
+    if (flip_pending) {
+        video_flip_wait();
+        flip_pending = 0;
+    }
+    for (int k = 0; k < 2; k++) {
+        video_fill(0);
+        video_set_border(0);
+        video_std_lines();
+        video_flip();
+    }
+}
+
 int coman_frame(u32 s)
 {
     if (flip_pending) {
@@ -409,6 +426,7 @@ int coman_frame(u32 s)
     int a = demo_musplus();
     if (frame >= 4444 || demo_musplus_reached(&armed, -8)) {   /* :62, :64 */
         phase = P_DONE;
+        std_layout();
         return 1;
     }
     if (s == 0)
