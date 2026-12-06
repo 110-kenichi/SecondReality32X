@@ -183,6 +183,17 @@ static void dac_upload_changed(void)
     video_set_palette(pal + pal_lo, pal_lo, pal_hi - pal_lo);
 }
 
+/* measurement build only: the overlay's colours (text.h) stay readable
+ * through the fades (2026-12-06: the final white fade hid the numbers);
+ * the picture's colours 1 and 2 change with them */
+static void prof_colours(void)
+{
+#ifdef PART_PROF
+    static const u16 tp[2] = { COLOR(31, 0, 0), COLOR(0, 0, 8) };
+    video_set_palette(tp, PAL_TEXT_FG, 2);
+#endif
+}
+
 /* fade2 row x (MAIN.C:363-372) into colours 64..255. n / 31 as
  * n * 2115 >> 16: the same for n = 0..63 * 31 (all checked 2026-12-06) */
 static void pal_fade2(int x)
@@ -484,6 +495,7 @@ void lens_init(void)
     for (int i = 0; i < 768; i++)
         demo_dac[i] = palette[i];
     demo_dac_upload();
+    prof_colours();
 
     bb = 0;
     lens_u[0] = lens_u[1] = NO_LENS;
@@ -529,6 +541,7 @@ int lens_frame(u32 s)
     }
     if (pal_pending) {                      /* with the drawing just shown */
         dac_upload_changed();
+        prof_colours();
         pal_pending = 0;
     }
 #ifdef PART_PROF
@@ -620,6 +633,7 @@ int lens_frame(u32 s)
         for (int i = 0; i < 768; i++)
             demo_dac[i] = 0;
         demo_dac_upload();
+        prof_colours();
         rot_screen();
         bb = 0;
         phase = P3;
