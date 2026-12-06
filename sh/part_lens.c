@@ -337,7 +337,11 @@ static RAMCODE void rot_row(u32 r)
     s32 y = rot.y + (s32)(r + 1) * rot.yadd;
     s32 x = rot.x + (s32)(r + 1) * rot.xadd;
     u32 base = (((u32)y >> 8) & 0xFF00) | (((u32)x >> 16) & 0xFF);
-    const u8 *src = rot.src;
+    /* read as signed bytes: the same values, as the picture's colours are
+     * 0..63 (LENSPIC.FINAL, checked 2026-12-06), and the SH2's byte load
+     * sign-extends, so no zero-extend step (2026-12-06 hardware: the white
+     * fade, zoomed out the most, 12056 counts) */
+    const s8 *src = (const s8 *)rot.src;
     const u16 *off = rot.off;
     volatile u32 *d = (volatile u32 *)IMG_LINE(r);
 #define ROT_PAIR(k) do {                                                        u32 t0 = src[(base + off[2 * (k)]) & 0xFFFF];                           u32 t1 = src[(base + off[2 * (k) + 1]) & 0xFFFF];                       u32 v = t0 << 16 | t1;              /* 00 t0 00 t1 */                   d[k] = v | v << 8;                  /* t0 t0 t1 t1 */               } while (0)
