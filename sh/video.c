@@ -1,6 +1,7 @@
 #include "video.h"
 
 static u16 cur_fs;
+static int requested;       /* a swap requested and not waited for */
 
 /* the back buffer's line table for the layout above (a part that moves
  * the lines, ALKU, puts it back with this) */
@@ -29,12 +30,25 @@ static void setup_buffer(void)
 void video_flip_request(void)
 {
     MARS_VDP_FBCTL = cur_fs ^ 1;
+    requested = 1;
 }
 
 void video_flip_wait(void)
 {
     while ((MARS_VDP_FBCTL & MARS_VDP_FS) == cur_fs) ;
     cur_fs ^= 1;
+    requested = 0;
+}
+
+/* between parts: a swap the last part requested and returned without
+ * waiting for (RAYSCRL ends so) is waited for here, so the next part's
+ * first fill and flip go to the back buffer (2026-12-06 hardware: after
+ * RAYSCRL, 3DSINFLD's init cleared one buffer only; its two flips were
+ * the pending one and one more) */
+void video_flip_settle(void)
+{
+    if (requested)
+        video_flip_wait();
 }
 
 /* measurement: the displayed buffer is not the one the last flip chose */

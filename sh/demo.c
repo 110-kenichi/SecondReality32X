@@ -175,6 +175,7 @@ int m_main(void)
             if (p->frame(steps))
                 break;
         }
+        video_flip_settle();            /* the part's last swap done */
     }
     for (;;) ;                      /* no more ported parts */
 #endif
