@@ -244,6 +244,7 @@ struct koe_job {
 struct doit_job {
     u8 *tu;                             /* [2][8][320]: toggles (per CPU) */
     const u32 *p2;                      /* 1 << n */
+    s32 tm;                             /* diag: time each edge */
     const edge *e;
     s32 n, q;                           /* edges; FB long of image long 0 */
 };
@@ -476,13 +477,18 @@ static HOT void doit_unit(u32 ua)
     u16 td0 = frt_read();
 #endif
 #ifdef TECHNO_DIAG
-    u32 hits = 0;
+    /* counted in registers, written once a unit; the edge times only in
+     * frames with j->tm (every other frame): reading the FRT per edge
+     * costs time itself */
+    u32 hits = 0, rows = 0, ys = 0, zs = 0, tm = (u32)j->tm;
+    u16 te0 = 0, te1 = 0;
 #endif
     for (const edge *e = E, *ee = E + j->n; e < ee; e++) {
         if (e->y1 >= r1 || e->y2 <= r0)         /* rows y1..y2-1 */
             continue;
 #ifdef TECHNO_DIAG
-        u16 te0 = frt_read();
+        if (tm)
+            te0 = frt_read();
         hits++;
 #endif
         s32 y1 = e->y1, y2 = e->y2;
@@ -506,9 +512,11 @@ static HOT void doit_unit(u32 ua)
         if (x > xmax)
             xmax = x;
 #ifdef TECHNO_DIAG
-        u16 te1 = frt_read();
-        TDIAG(cpu, 5) += (u16)(te1 - te0);
-        TDIAG(cpu, 7) += (u32)nr;
+        rows += (u32)nr;
+        if (tm) {
+            te1 = frt_read();
+            ys += (u16)(te1 - te0);
+        }
 #endif
         for (;;) {
             *p ^= bit;
@@ -528,11 +536,15 @@ static HOT void doit_unit(u32 ua)
         if (x > xmax)
             xmax = x;
 #ifdef TECHNO_DIAG
-        TDIAG(cpu, 6) += (u16)(frt_read() - te1);
+        if (tm)
+            zs += (u16)(frt_read() - te1);
 #endif
     }
 #ifdef TECHNO_DIAG
     u16 td1 = frt_read();
+    TDIAG(cpu, 5) += ys;
+    TDIAG(cpu, 6) += zs;
+    TDIAG(cpu, 7) += rows;
     TDIAG(cpu, 8) += hits;
     if (hits > TDIAG(cpu, 9))
         TDIAG(cpu, 9) = hits;
@@ -631,6 +643,7 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
 
 #ifdef TECHNO_DIAG
 static u16 td_w, td_rest, td_p, td_p1, td_fill;
+static u32 td_frames;
 #endif
 static void run_units(u32 a)
 {
@@ -768,7 +781,7 @@ static void tline(int row, char *buf, char *q)
     text_draw(4, TEXT_Y + row * TEXT_CH, buf);
 }
 #ifdef TECHNO_DIAG
-#define TEXT_LINES 8
+#define TEXT_LINES 9
 /* the interference (dk 1): koed[0] calls (VBlanks it ran), koed[1] calls with
  * 2 or more steps, koed[2] most steps in one call, koed[3] frames drawn,
  * koed[4] largest A */
@@ -776,7 +789,7 @@ static u32 koed[5];
 static u32 tv = 1, tvd[2];     /* lines 3..8: version, drawn in buffer */
 /* the bars frame with the largest A: its parts; the wipe's largest A with
  * the full fill (lf) and without (ln) */
-static u32 bx[20];
+static u32 bx[21];
 static u16 lf, ln;
 #else
 #define TEXT_LINES 2
@@ -943,6 +956,7 @@ static void doit_render(void)
         n = add_edges(e, n, slot(disp_page, q), 1 << q);
 #ifdef TECHNO_DIAG
     td_p1 = (u16)(frt_read() - tp);
+    dj.tm = (s32)(++td_frames & 1);
 #endif
     /* no per-unit lists: each unit picks the edges over its rows itself
      * (doit_unit), on both SH2s (2026-12-07 hardware p6diag: the master's
@@ -1011,7 +1025,13 @@ static void present(void)
         if (t_draw > 12000)
             n_over++;
 #ifdef TECHNO_DIAG
-        if (dk == DK_DOIT && t_draw > bx[0]) {
+        if (dk == DK_DOIT && dj.tm && t_draw > bx[20]) {
+            bx[20] = t_draw;                /* frames with the edge times */
+            bx[14] = TDIAG(0, 5); bx[15] = TDIAG(0, 6);
+            bx[16] = TDIAG(1, 5); bx[17] = TDIAG(1, 6);
+            tv++;
+        }
+        if (dk == DK_DOIT && !dj.tm && t_draw > bx[0]) {
             bx[0] = t_draw; bx[1] = td_p; bx[2] = td_w; bx[3] = TDIAG(0, 2);
             bx[4] = td_rest; bx[5] = TDIAG(0, 0); bx[6] = TDIAG(0, 1);
             bx[7] = TDIAG(1, 0); bx[8] = TDIAG(1, 1); bx[9] = TDIAG(1, 3);
@@ -1020,8 +1040,6 @@ static void present(void)
             bx[12] = TDIAG(0, 9) > TDIAG(1, 9) ? TDIAG(0, 9) : TDIAG(1, 9);
             bx[13] = TDIAG(0, 8) + TDIAG(1, 8); /* edges in all units */
             bx[19] = td_p1;                     /* of P: add_edges */
-            bx[14] = TDIAG(0, 5); bx[15] = TDIAG(0, 6);
-            bx[16] = TDIAG(1, 5); bx[17] = TDIAG(1, 6);
             bx[18] = TDIAG(0, 7) + TDIAG(1, 7);  /* edge-rows (toggles) */
             tv++;
         }
@@ -1066,10 +1084,10 @@ static void present(void)
         q = text_str(q, " R"); q = text_udec(q, bx[4], 1);
         tline(2, buf, q);
         q = buf;
-        q = text_str(q, "e"); q = text_udec(q, bx[5], 1);
-        q = text_str(q, " f"); q = text_udec(q, bx[6], 1);
-        q = text_str(q, " g"); q = text_udec(q, bx[7], 1);
-        q = text_str(q, " h"); q = text_udec(q, bx[8], 1);
+        q = text_str(q, "E"); q = text_udec(q, bx[5], 1);
+        q = text_str(q, " F"); q = text_udec(q, bx[6], 1);
+        q = text_str(q, " G"); q = text_udec(q, bx[7], 1);
+        q = text_str(q, " H"); q = text_udec(q, bx[8], 1);
         tline(3, buf, q);
         q = buf;
         q = text_str(q, "J"); q = text_udec(q, bx[9], 1);
@@ -1088,15 +1106,18 @@ static void present(void)
         q = text_str(q, "Y"); q = text_udec(q, bx[14], 1);
         q = text_str(q, " Z"); q = text_udec(q, bx[15], 1);
         q = text_str(q, " V"); q = text_udec(q, bx[16], 1);
-        q = text_str(q, " G"); q = text_udec(q, bx[17], 1);
+        q = text_str(q, " I"); q = text_udec(q, bx[17], 1);
         tline(6, buf, q);
         q = buf;
         q = text_str(q, "KV"); q = text_udec(q, koed[0], 1);
         q = text_str(q, " KF"); q = text_udec(q, koed[3], 1);
         q = text_str(q, " K2"); q = text_udec(q, koed[1], 1);
         q = text_str(q, " KS"); q = text_udec(q, koed[2], 1);
-        q = text_str(q, " KA"); q = text_udec(q, koed[4], 1);
         tline(7, buf, q);
+        q = buf;
+        q = text_str(q, "KA"); q = text_udec(q, koed[4], 1);
+        q = text_str(q, " BT"); q = text_udec(q, bx[20], 1);
+        tline(8, buf, q);
         if (tvd[0] && tvd[1])
             text_n = TEXT_LINES;
         }
