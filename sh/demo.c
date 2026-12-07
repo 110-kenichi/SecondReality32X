@@ -30,6 +30,7 @@ static const part_def parts[PART_COUNT] = {
     [PART_RAYSCRL]  = { "RAYSCRL",  rayscrl_init,  rayscrl_frame },
     [PART_ENDLOGO] = { "ENDLOGO", endlogo_init, endlogo_frame },
     [PART_ENDSCRL] = { "ENDSCRL", endscrl_init, endscrl_frame },
+    [PART_CRED]    = { "CRED",    cred_init,    cred_frame },
 };
 static const u8 run_order[] = PART_RUN_ORDER_INIT;
 

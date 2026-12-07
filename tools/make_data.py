@@ -479,6 +479,41 @@ def jp_zoom(name, src):
     return out, 0, None
 
 
+def cred_font(name, src):
+    """CREDITS' font (INCLUDE.ASM font = FONA.INC; MAIN.C:27 font[32][1500],
+    values 0..9, colours 0..9 = grey 7 a, MAIN.C:226-251). MAIN.C init
+    (:184-207): fonap / fonaw of the characters of fonaorder (the next run
+    of columns with a pixel, from the column after the last), space: 1468, 8.
+    The text is shown at half height (320x200 for the 320x400 virtual
+    screen) like ALKU's: each row is the average of rows 2y, 2y + 1, half
+    rounded up (sh/part_alku.c). Text lines start at y = 16 + 42 k (even),
+    so halving the font is halving the text.
+    Out: fonap 256 x u16 (big-endian), fonaw 256 x u8, 16 x 1500."""
+    data = inc_bytes([src])
+    assert len(data) >= 32 * 1500, (name, len(data))
+    font = [data[y * 1500:(y + 1) * 1500] for y in range(32)]
+    order = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/?!:,.\"()+-'
+    col = lambda x: any(font[y][x] for y in range(32))
+    fonap, fonaw = [0] * 256, [0] * 256
+    x = 0
+    for ch in order:
+        if x >= 1500:
+            break
+        while x < 1500 and not col(x):
+            x += 1
+        b = x
+        while x < 1500 and col(x):
+            x += 1
+        fonap[ord(ch)] = b
+        fonaw[ord(ch)] = x - b
+    fonap[32], fonaw[32] = 1500 - 32, 8
+    out = struct.pack('>256H', *fonap) + bytes(fonaw)
+    for y in range(16):
+        out += bytes((a + b + 1) >> 1 for a, b in zip(font[2 * y], font[2 * y + 1]))
+    print(f'{name}: 1500x32 -> 1500x16, {sum(1 for w in fonaw if w)} characters')
+    return out, 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
@@ -566,6 +601,14 @@ entries = [
     jp_picture('jppic', 'assets/jplogo/ICEKNGDM.UP'),
     jp_zoom('jpzoom', 'assets/jplogo/ZOOM.INC'),
     inc_words('jpsin', 'assets/jplogo/SIN1024.INC', 1024),
+    # 43, 44 sh/part_cred.c: the 21 pictures as the C++ version's
+    # Parts/CREDITS/CREDITS_MAIN_Data.cpp credits_pic1..18 (16 header + 768
+    # palette + 160x100; the final ones: the repository's PICS/*.LBM are
+    # older, 7 of them other pictures, SecondReality-A1200
+    # tools/credits_prepare.py 2026-11-15) and reference/SecondReality/
+    # CREDITS/FONA.INC (the same values as the C++ credits_font)
+    raw_file('crpics', 'assets/credits/credits_pics.bin', 21 * 16784),
+    cred_font('crfont', 'assets/credits/FONA.INC'),
 ]
 
 head = 8 + 12 * len(entries)

@@ -83,5 +83,7 @@ void minvball_init(void);
 int minvball_frame(u32 steps70);
 void endscrl_init(void);
 int endscrl_frame(u32 steps70);
+void cred_init(void);
+int cred_frame(u32 steps70);
 
 #endif
