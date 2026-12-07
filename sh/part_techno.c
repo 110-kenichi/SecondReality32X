@@ -140,6 +140,15 @@
 #include "frt.h"
 #include "text.h"
 #endif
+#ifdef TECHNO_DIAG
+/* diag build (-DPART_PROF -DTECHNO_DIAG): the bars' time split per CPU.
+ * tdiag[cpu]: 0 edge stepping, 1 row fill (frame buffer), 2 units,
+ * 3 slave: whole job; 4 slave: of it the mixer. Written through the
+ * cache-through address (both CPUs). */
+#include "mixer.h"
+static u32 tdiag[2][5];
+#define TDIAG(c, k) (*(volatile u32 *)CACHE_THROUGH(&tdiag[c][k]))
+#endif
 
 #define DATA_TECHC3    45       /* 320x200, colours 0..7 */
 #define DATA_TECHOV    46       /* 200 rows x 80 bytes (640 bits) */
@@ -449,6 +458,9 @@ static HOT void doit_unit(u32 ua)
     u8 *TU = j->tu + cpu * (UROWS * 320);
     const edge *E = j->e;
     s32 xmin = 320, xmax = -1;
+#ifdef TECHNO_DIAG
+    u16 td0 = frt_read();
+#endif
     for (const u16 *l = j->ul + j->uo[u], *le = j->ul + j->uo[u + 1]; l < le; l++) {
         const edge *e = E + *l;
         s32 y1 = e->y1, y2 = e->y2;
@@ -489,6 +501,9 @@ static HOT void doit_unit(u32 ua)
         if (x > xmax)
             xmax = x;
     }
+#ifdef TECHNO_DIAG
+    u16 td1 = frt_read();
+#endif
     s32 q = j->q, n = 81 - q;
     if (n > 80)
         n = 80;
@@ -525,6 +540,12 @@ static HOT void doit_unit(u32 ua)
         for (; i < n; i++)
             f[i] = 0;
     }
+#ifdef TECHNO_DIAG
+    u16 td2 = frt_read();
+    TDIAG(cpu, 0) += (u16)(td1 - td0);
+    TDIAG(cpu, 1) += (u16)(td2 - td1);
+    TDIAG(cpu, 2) += 1;
+#endif
 }
 
 
@@ -535,15 +556,38 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
     u32 tag = SPLIT_SLAVE_TAG(seq);
     cache_purge();
     void (*fn)(u32) = a == 1 ? koe_unit_p : doit_unit_p;
+#ifdef TECHNO_DIAG
+    u16 ts0 = frt_read();
+    u32 m0 = mixer_ticks_sum;
+    SPLIT(1, tag, UNITS, fn(u | 256),
+          { TDIAG(1, 3) = (u16)(frt_read() - ts0); TDIAG(1, 4) = mixer_ticks_sum - m0; });
+#else
     SPLIT(1, tag, UNITS, fn(u | 256), );     /* (koe_unit: u < 25) */
+#endif
 }
 
+#ifdef TECHNO_DIAG
+static u16 td_w, td_rest, td_p, td_fill;
+#endif
 static void run_units(u32 a)
 {
     void (*fn)(u32) = a == 1 ? koe_unit_p : doit_unit_p;
+#ifdef TECHNO_DIAG
+    for (int c = 0; c < 2; c++)
+        for (int k = 0; k < 5; k++)
+            TDIAG(c, k) = 0;
+#endif
     split_post(JOB_TECHNO, a, 0, UNITS);
     u32 w = SPLIT(0, 0, UNITS, fn(u), );
+#ifdef TECHNO_DIAG
+    u16 tw0 = frt_read();
+    u32 m2 = TDIAG(0, 2);
+#endif
     SPLIT_REST(w, UNITS, fn(u));
+#ifdef TECHNO_DIAG
+    td_w = (u16)(frt_read() - tw0);     /* wait for the slave + its rest */
+    td_rest = TDIAG(0, 2) - m2;
+#endif
 }
 
 /* ---- tables ---- */
@@ -647,6 +691,15 @@ static void fb_fill(u32 off, u32 n, u8 c)
 #ifdef PART_PROF
 #define TEXT_Y  206                     /* 320-byte lines after BLACK324 */
 static u16 t_draw, t_max, n_over, t_flip;
+#ifdef TECHNO_DIAG
+#define TEXT_LINES 5
+/* the bars frame with the largest A: its parts; the wipe's largest A with
+ * the full fill (lf) and without (ln) */
+static u32 bx[11];
+static u16 lf, ln;
+#else
+#define TEXT_LINES 2
+#endif
 #endif
 
 /* back buffer line table: S324 rows from byte t */
@@ -660,7 +713,7 @@ static void lines324(u32 t)
         lt[i] = (u16)(byte >> 1);
     }
 #ifdef PART_PROF
-    for (int i = 0; i < 2 * TEXT_CH; i++)
+    for (int i = 0; i < TEXT_LINES * TEXT_CH; i++)
         lt[IMG_TOP + 2 + i] = (u16)((IMG_BYTE + (u32)(TEXT_Y + i) * IMG_W) >> 1);
 #endif
 }
@@ -728,6 +781,9 @@ static void plain_render(void)
                 d[i] = 0x0F0F0F0Fu;
         }
         ps_ok[bb] = 1;
+#ifdef TECHNO_DIAG
+        td_fill = 1;
+#endif
         ps_band[bb] = 0;
         ps_zy[bb] = 0;
     }
@@ -796,6 +852,9 @@ static int add_edges(edge *e, int n, const s16 *sl, int bit)
 
 static void doit_render(void)
 {
+#ifdef TECHNO_DIAG
+    u16 tp = frt_read();
+#endif
     edge *e = (edge *)(WB + EDGE_OFF);
     int n = 0;
     for (int q = 0; q < 4; q++)
@@ -829,6 +888,9 @@ static void doit_render(void)
     u32 s = (u32)(320 - disp_xpos);
     u32 t = (0u - s) & 3;
     dj.q = (s32)((t + s) >> 2);
+#ifdef TECHNO_DIAG
+    td_p = (u16)(frt_read() - tp);
+#endif
     run_units(2);
     lines324(t);
     pend_sft = t & 1;
@@ -879,7 +941,20 @@ static void present(void)
             t_max = t_draw;
         if (t_draw > 12000)
             n_over++;
-        for (int y = TEXT_Y; y < TEXT_Y + 2 * TEXT_CH; y++) {
+#ifdef TECHNO_DIAG
+        if (dk == DK_DOIT && t_draw > bx[0]) {
+            bx[0] = t_draw; bx[1] = td_p; bx[2] = td_w; bx[3] = TDIAG(0, 2);
+            bx[4] = td_rest; bx[5] = TDIAG(0, 0); bx[6] = TDIAG(0, 1);
+            bx[7] = TDIAG(1, 0); bx[8] = TDIAG(1, 1); bx[9] = TDIAG(1, 3);
+            bx[10] = TDIAG(1, 4);
+        }
+        if (dk == DK_PLAIN) {
+            if (td_fill) { if (t_draw > lf) lf = t_draw; }
+            else if (t_draw > ln) ln = t_draw;
+        }
+        td_fill = 0;
+#endif
+        for (int y = TEXT_Y; y < TEXT_Y + TEXT_LINES * TEXT_CH; y++) {
             volatile u32 *d = (volatile u32 *)IMG_LINE(y);
             for (int i = 0; i < IMG_W / 4; i++)
                 d[i] = 0;
@@ -895,8 +970,29 @@ static void present(void)
         q = text_str(q, " D"); q = text_udec(q, (u32)dk, 1);
         q = text_str(q, " E"); q = text_udec(q, (u32)dj.n, 1);
         text_draw(4, TEXT_Y + TEXT_CH, buf);
+#ifdef TECHNO_DIAG
+        q = buf;
+        q = text_str(q, "B"); q = text_udec(q, bx[0], 1);
+        q = text_str(q, " P"); q = text_udec(q, bx[1], 1);
+        q = text_str(q, " W"); q = text_udec(q, bx[2], 1);
+        q = text_str(q, " K"); q = text_udec(q, bx[3], 1);
+        q = text_str(q, " R"); q = text_udec(q, bx[4], 1);
+        text_draw(4, TEXT_Y + 2 * TEXT_CH, buf);
+        q = buf;
+        q = text_str(q, "e"); q = text_udec(q, bx[5], 1);
+        q = text_str(q, " f"); q = text_udec(q, bx[6], 1);
+        q = text_str(q, " g"); q = text_udec(q, bx[7], 1);
+        q = text_str(q, " h"); q = text_udec(q, bx[8], 1);
+        text_draw(4, TEXT_Y + 3 * TEXT_CH, buf);
+        q = buf;
+        q = text_str(q, "J"); q = text_udec(q, bx[9], 1);
+        q = text_str(q, " M"); q = text_udec(q, bx[10], 1);
+        q = text_str(q, " L"); q = text_udec(q, lf, 1);
+        q = text_str(q, " N"); q = text_udec(q, ln, 1);
+        text_draw(4, TEXT_Y + 4 * TEXT_CH, buf);
+#endif
         /* the text's colours 1 / 2 -> 254 / 253 (the part uses 0..15) */
-        for (int y = TEXT_Y; y < TEXT_Y + 2 * TEXT_CH; y++) {
+        for (int y = TEXT_Y; y < TEXT_Y + TEXT_LINES * TEXT_CH; y++) {
             volatile u8 *d = IMG_LINE(y);
             for (int i = 0; i < IMG_W; i++)
                 d[i] = d[i] == PAL_TEXT_FG ? 254 : d[i] == PAL_TEXT_BG ? 253 : 0;
