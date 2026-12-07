@@ -59,7 +59,9 @@ typedef struct {
     u32 s_job_ticks;        /* FRT counts that job took */
     u32 s_job_mix;          /* FRT counts the mixer interrupt took in it */
     u32 s_mix_late;         /* buffers the DMA interrupt had to mix */
-    u32 s_pad[16 - 13];
+    u32 s_mix2_bad;         /* sh/mixer.c: mix2_asm differed from the C at
+                               start-up (then the C is used) */
+    u32 s_pad[16 - 14];
 } shared_block;
 
 extern shared_block g_shared;

@@ -1293,10 +1293,19 @@ static void present(void)
             tline(2 + k, buf, q);
         }
         q = buf;
+#ifdef MIX_AB
+        /* line 8: average FRT counts a sound buffer, per-sample mixer (O)
+         * and mix_seg (N), each every other buffer (sh/mixer.c) */
+        q = text_str(q, "MO"); q = text_udec(q, mix_ab[1][1] ? mix_ab[1][0] / mix_ab[1][1] : 0, 1);
+        q = text_str(q, " MN"); q = text_udec(q, mix_ab[0][1] ? mix_ab[0][0] / mix_ab[0][1] : 0, 1);
+        q = text_str(q, " N"); q = text_udec(q, mix_ab[0][1], 1);
+        q = text_str(q, " T"); q = text_udec(q, SHARED->s_mix2_bad, 1);
+#else
         q = text_str(q, "KV"); q = text_udec(q, koed[0], 1);
         q = text_str(q, " KF"); q = text_udec(q, koed[3], 1);
         q = text_str(q, " K2"); q = text_udec(q, koed[1], 1);
         q = text_str(q, " KS"); q = text_udec(q, koed[2], 1);
+#endif
         tline(7, buf, q);
         q = buf;
         q = text_str(q, "KA"); q = text_udec(q, koed[4], 1);

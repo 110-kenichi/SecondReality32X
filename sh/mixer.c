@@ -64,13 +64,8 @@ static volatile u32 ring_head;      /* written by cmd_irq only */
 static volatile u32 ring_tail;      /* written by the mixer only */
 static u8 last_seq;
 
-typedef struct {
-    const s8 *data;
-    u32 pos, step;
-    u32 end;            /* (loop ? loop_end : length) << 16 */
-    u32 loop_pos;       /* loop_start << 16 */
-    u8 ins, gain, loop, active, ended, right;
-} voice;
+#define MIX2_ASM                    /* sh/mix2.S */
+#include "mix_core.h"
 
 static voice vc[8];
 static u32 song;                    /* ROM offset of the SRM, 0 = none */
@@ -82,10 +77,8 @@ static u32 buf[NBUF][BUF_SAMPLES] __attribute__((aligned(16)));
 static s32 acc[2][BUF_SAMPLES];
 static u32 buf_pos[NBUF], buf_zinfo[NBUF], buf_ticks[NBUF];
 static u32 playing_buf;
-/* Voices whose step is at least this read their samples through the
- * cache-through ROM alias instead of the cached one. Set by rom_bench() from
- * timings taken on this machine at start-up; ~0 = always cached. */
-static u32 ct_step = ~0u;
+/* (ct_step, in mix_core.h: set by rom_bench() from timings taken on this
+ * machine at start-up; ~0 = always cached) */
 static volatile u32 cmd_count;      /* CMD interrupts taken (for the MAX line) */
 volatile u32 mixer_ticks_sum;
 static volatile u32 n_queued;       /* buffers ended (the DMA interrupt) */
@@ -170,34 +163,6 @@ static int next_tick(void)
     return 0;
 }
 
-static void mix_voice(voice *v, s32 *out, u32 n)
-{
-    u32 pos = v->pos, step = v->step, end = v->end;
-    const s8 *d = step >= ct_step ? (const s8 *)CACHE_THROUGH(v->data) : v->data;
-    s32 g = v->gain;
-    for (u32 i = 0; i < n; i++) {
-        out[i] += d[pos >> 16] * g;
-        pos += step;
-        if (pos >= end) {
-            if (v->loop) {
-                /* keep what went past the end (C++ Music/st3play.cpp:
-                 * 2109-2113 WRAP_LOOP, realPos -= looplen, the fraction
-                 * kept); the A1200 mixer restarted at loop_start, which
-                 * shifts the wave at each wrap (2026-12-06 hardware: the
-                 * strings crackled) */
-                do
-                    pos -= end - v->loop_pos;
-                while (pos >= end);
-            } else {
-                v->ended = 1;
-                pos = 0;
-                break;
-            }
-        }
-    }
-    v->pos = pos;
-}
-
 /* A buffer is mixed in pieces of MIX_PIECE samples (about 600 FRT counts
  * of the 3400..3900 a buffer takes), so a job the master posts while the
  * slave mixes waits at most one piece (sh/slave.c does jobs first).
@@ -207,6 +172,12 @@ static void mix_voice(voice *v, s32 *out, u32 n)
 #define MIX_PIECE   64
 static u32 mix_b, mix_done, mix_c0, mix_dt;
 static u8 mix_open;
+#ifdef MIX_AB
+/* measurement build: every other buffer by the per-sample mixer (as
+ * before 2026-12-07); mix_ab[old][0] FRT counts, [1] buffers */
+static u32 mix_old;
+u32 mix_ab[2][2];
+#endif
 
 static void mix_begin(u32 b)
 {
@@ -214,8 +185,12 @@ static void mix_begin(u32 b)
     buf_zinfo[b] = zinfo_now;
     buf_ticks[b] = ticks_now;
     mixed_voices = 0;
-    for (u32 i = 0; i < BUF_SAMPLES; i++)
-        acc[0][i] = acc[1][i] = 0;
+#ifdef MIX_AB
+    mix_old ^= 1;
+    if (mix_old)
+        for (u32 i = 0; i < BUF_SAMPLES; i++)
+            acc[0][i] = acc[1][i] = 0;
+#endif
     mix_b = b;
     mix_done = 0;
     mix_c0 = cmd_count;
@@ -234,13 +209,19 @@ static void mix_upto(u32 lim)
         } else if (tick_left < n) {
             n = tick_left;
         }
-        for (int i = 0; i < 8; i++) {
-            voice *v = &vc[i];
-            if (v->active && !v->ended && v->data) {
-                mixed_voices |= 1u << i;
-                mix_voice(v, &acc[v->right][mix_done], n);
+#ifdef MIX_AB
+        if (mix_old) {
+            for (int i = 0; i < 8; i++) {
+                voice *v = &vc[i];
+                if (v->active && !v->ended && v->data) {
+                    mixed_voices |= 1u << i;
+                    mix_voice(v, &acc[v->right][mix_done], n);
+                }
             }
-        }
+        } else
+#endif
+        if (n)
+            mix_seg(vc, acc[0], acc[1], mix_done, n, &mixed_voices);
         mix_done += n;
         if (tick_left)
             tick_left -= n;
@@ -289,6 +270,10 @@ static int mix_piece(void)
     mix_dt = 0;
     sh->s_mix_ticks = dt;
     mixer_ticks_sum += dt;
+#ifdef MIX_AB
+    mix_ab[mix_old][0] += dt;
+    mix_ab[mix_old][1]++;
+#endif
     if (dt > sh->s_mix_max) {               /* where the worst buffer was */
         sh->s_mix_max = dt;
         sh->s_max_buffer = sh->s_mix_buffers;
@@ -427,6 +412,41 @@ static void rom_bench(void)
     sh->s_ct_step = ct_step;
 }
 
+/* mix2_asm against mix2_c on ROM bytes (cached), store and add, several
+ * lengths, steps, positions and gains; any difference: the C is used */
+static void mix2_check(void)
+{
+    static s32 o1[64], o2[64];
+    u32 bad = 0;
+    for (u32 t = 0; t < 64; t++) {
+        voice a = { 0 }, b = { 0 }, c, d;
+        a.data = (const s8 *)(ROM_SH2 + DATA_BASE + t * 997);
+        b.data = (const s8 *)(ROM_SH2 + DATA_BASE + 50000 + t * 331);
+        a.pos = t * 0x12345;
+        a.step = 0x100 + t * 0x3F71;
+        a.gain = (u8)(t * 2);
+        b.pos = t * 0x2C3D1;
+        b.step = 0x20000 + t * 0x1F05;
+        b.gain = (u8)(128 - t);
+        a.end = b.end = ~0u;
+        c = a;
+        d = b;
+        u32 n = 1 + (t * 7 & 63), add = t & 1;
+        for (u32 i = 0; i < 64; i++)
+            o1[i] = o2[i] = (s32)(i * 0x1357 - 40000);
+        mix2_c(o1, &a, &b, n, (int)add);
+        mix2_args m = { c.data, d.data, c.pos, c.step, d.pos, d.step, c.gain, d.gain };
+        mix2_asm(o2, &m, n, add);
+        if (m.pa != a.pos || m.pb != b.pos)
+            bad++;
+        for (u32 i = 0; i < 64; i++)
+            if (o1[i] != o2[i])
+                bad++;
+    }
+    mix2_asm_ok = bad == 0;
+    SHARED->s_mix2_bad = bad;
+}
+
 void mixer_init(void)
 {
     /* DMA channel 1 and its interrupt (d32xr marssound.c:1462-1467,
@@ -445,6 +465,7 @@ void mixer_init(void)
     SH2_INT_IPRA = (SH2_INT_IPRA & 0xF0FF) | 0x0400;
 
     rom_bench();
+    mix2_check();
 
     MARS_COMM(COMM_OFS_CONSUMED) = SLAVE_STAGE_PWM;
     /* PWM (d32xr marshw.c:318-345 Mars_InitPWM) */
