@@ -667,6 +667,15 @@ entries = [
     techno_ov('techov', 'assets/techno/_CIRCLE2.OBK'),
     inc_words('techsin', 'assets/techno/SIN1024.INC', 1024),
     convert_picture_400('troll', 'assets/techno/TROLL.UP'),
+    # 49, 50 sh/part_glenz.c: reference/SecondReality/GLENZ (MAIN.C + VEC.ASM
+    # + MATH.ASM + NEW.ASM + ZOOMER.C = GLENZ.EXE, MAKEFILE). FC.UH (the
+    # floor: 16-byte header, palette 768, 320x200; _FC.OBK links it as fc,
+    # MAIN.C:300-311) is the same bytes as the C++ version's GLENZ_DATA.cpp
+    # fc, and MATHSIN.INC's 4500 words (sintable16 900 + costable16 3600,
+    # MATH.ASM:7) its sintable16 / costable16 (checked 2026-12-07). sin1024
+    # is SIN1024.INC (ZOOM.ASM:28-29), the same bytes as TECHNO's: entry 47.
+    raw_file('glenzfc', 'assets/glenz/FC.UH', 64784),
+    inc_words('glenzsin', 'assets/glenz/MATHSIN.INC', 4500),
 ]
 
 head = 8 + 12 * len(entries)

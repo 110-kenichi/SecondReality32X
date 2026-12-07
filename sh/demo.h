@@ -90,5 +90,7 @@ int techno_frame(u32 steps70);
 void techno_slave(u32 kind, u32 a, const void *b, u32 seq);   /* slave SH2 job */
 void panic_init(void);
 int panic_frame(u32 steps70);
+void glenz_init(void);
+int glenz_frame(u32 steps70);
 
 #endif
