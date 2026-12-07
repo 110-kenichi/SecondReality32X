@@ -146,7 +146,8 @@
  * 3 slave: whole job; 4 slave: of it the mixer. Written through the
  * cache-through address (both CPUs). */
 #include "mixer.h"
-static u32 tdiag[2][8];   /* + 5 edge starts, 6 edge steps (in 0), 7 edge-rows */
+static u32 tdiag[2][10];  /* + 5 edge starts, 6 edge steps (in 0), 7 edge-rows,
+                             * 8 edges in the units, 9 most in one unit */
 #define TDIAG(c, k) (*(volatile u32 *)CACHE_THROUGH(&tdiag[c][k]))
 #endif
 
@@ -170,7 +171,6 @@ static u32 tdiag[2][8];   /* + 5 edge starts, 6 edge steps (in 0), 7 edge-rows *
  * e 12309 + g 8283 of B 25359) */
 #define DUNITS         40
 #define DROWS          5
-#define DUNIT_OF(y)    (((y) * 205) >> 10)      /* y / 5 for 0 <= y < 400 */
 
 typedef struct { s16 x, y; } __attribute__((aligned(4))) pt;
 typedef struct {
@@ -196,8 +196,6 @@ typedef struct {
 #define KOE_END        (T2_OFF + 2048)
 #define D_OFF          AREA_OFF                 /* (64000 bytes) */
 #define TU_OFF         D_OFF                    /* u8 [2][5][320] (PC check only) */
-#define UL_OFF         (TU_OFF + 2 * DROWS * 320)  /* u16 [EDGE_MAX * 40] */
-#define UO_OFF         (UL_OFF + EDGE_MAX * DUNITS * 2) /* u16 [41] */
 #define SLOT_HW        (1 + 11 * 33)            /* polys; per poly n, 16 pts */
 #define SLOT_BYTES     ((SLOT_HW * 2 + 3) & ~3)
 #define SLOT_OFF       (D_OFF + 64000)
@@ -206,7 +204,7 @@ typedef struct {
 #define DOIT_END       (EDGE_OFF + EDGE_MAX * 24)
 typedef char techno_work_fits[(KOE_END <= PART_WORK_BYTES &&
                                DOIT_END <= PART_WORK_BYTES &&
-                               UO_OFF + 2 * (DUNITS + 1) <= SLOT_OFF &&
+                               TU_OFF + 2 * DROWS * 320 <= SLOT_OFF &&
                                sizeof(edge) == 24) ? 1 : -1];
 
 #define W(v)           ((s16)(v))       /* the original's 16-bit ints */
@@ -245,7 +243,6 @@ struct koe_job {
 
 struct doit_job {
     u8 *tu;                             /* [2][8][320]: toggles (per CPU) */
-    const u16 *ul, *uo;                 /* each unit's edges */
     const u32 *p2;                      /* 1 << n */
     const edge *e;
     s32 n, q;                           /* edges; FB long of image long 0 */
@@ -478,10 +475,15 @@ static HOT void doit_unit(u32 ua)
 #ifdef TECHNO_DIAG
     u16 td0 = frt_read();
 #endif
-    for (const u16 *l = j->ul + j->uo[u], *le = j->ul + j->uo[u + 1]; l < le; l++) {
-        const edge *e = E + *l;
+#ifdef TECHNO_DIAG
+    u32 hits = 0;
+#endif
+    for (const edge *e = E, *ee = E + j->n; e < ee; e++) {
+        if (e->y1 >= r1 || e->y2 <= r0)         /* rows y1..y2-1 */
+            continue;
 #ifdef TECHNO_DIAG
         u16 te0 = frt_read();
+        hits++;
 #endif
         s32 y1 = e->y1, y2 = e->y2;
         s32 x = e->x1, b, k0 = r0 - y1;
@@ -531,6 +533,9 @@ static HOT void doit_unit(u32 ua)
     }
 #ifdef TECHNO_DIAG
     u16 td1 = frt_read();
+    TDIAG(cpu, 8) += hits;
+    if (hits > TDIAG(cpu, 9))
+        TDIAG(cpu, 9) = hits;
 #endif
     s32 q = j->q, n = 81 - q;
     if (n > 80)
@@ -625,14 +630,14 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
 }
 
 #ifdef TECHNO_DIAG
-static u16 td_w, td_rest, td_p, td_fill, td_qmax;
+static u16 td_w, td_rest, td_p, td_p1, td_fill;
 #endif
 static void run_units(u32 a)
 {
     void (*fn)(u32) = a == 1 ? koe_unit_p : doit_unit_p;
 #ifdef TECHNO_DIAG
     for (int c = 0; c < 2; c++)
-        for (int k = 0; k < 8; k++)
+        for (int k = 0; k < 10; k++)
             TDIAG(c, k) = 0;
 #endif
     u32 n = a == 1 ? UNITS : DUNITS;
@@ -758,7 +763,7 @@ static u16 t_draw, t_max, n_over, t_flip;
 #define TEXT_LINES 7
 /* the bars frame with the largest A: its parts; the wipe's largest A with
  * the full fill (lf) and without (ln) */
-static u32 bx[19];
+static u32 bx[20];
 static u16 lf, ln;
 #else
 #define TEXT_LINES 2
@@ -922,32 +927,13 @@ static void doit_render(void)
     int n = 0;
     for (int q = 0; q < 4; q++)
         n = add_edges(e, n, slot(disp_page, q), 1 << q);
-    /* each unit's edges (rows y1..y2-1, y2 <= 199) */
-    u16 *uo = (u16 *)(WB + UO_OFF), *ul = (u16 *)(WB + UL_OFF);
-    for (int u = 0; u <= DUNITS; u++)
-        uo[u] = 0;
-    for (int i = 0; i < n; i++)
-        for (int u = DUNIT_OF(e[i].y1); u <= DUNIT_OF(e[i].y2 - 1); u++)
-            uo[u + 1]++;
 #ifdef TECHNO_DIAG
-    td_qmax = 0;
-    for (int u = 1; u <= DUNITS; u++)
-        if (uo[u] > td_qmax)
-            td_qmax = uo[u];
+    td_p1 = (u16)(frt_read() - tp);
 #endif
-    for (int u = 0; u < DUNITS; u++)
-        uo[u + 1] = (u16)(uo[u + 1] + uo[u]);
-    {
-        u16 pos[DUNITS];
-        for (int u = 0; u < DUNITS; u++)
-            pos[u] = uo[u];
-        for (int i = 0; i < n; i++)
-            for (int u = DUNIT_OF(e[i].y1); u <= DUNIT_OF(e[i].y2 - 1); u++)
-                ul[pos[u]++] = (u16)i;
-    }
+    /* no per-unit lists: each unit picks the edges over its rows itself
+     * (doit_unit), on both SH2s (2026-12-07 hardware p6diag: the master's
+     * preparation P 3547 while the slave waited) */
     dj.tu = WB + TU_OFF;
-    dj.ul = ul;
-    dj.uo = uo;
     dj.p2 = (const u32 *)(WB + P2_OFF);
     dj.e = e;
     dj.n = n;
@@ -1017,8 +1003,9 @@ static void present(void)
             bx[7] = TDIAG(1, 0); bx[8] = TDIAG(1, 1); bx[9] = TDIAG(1, 3);
             bx[10] = TDIAG(1, 4);
             bx[11] = doit_unit_p != doit_unit;  /* 1: runs from SDRAM, 0: ROM */
-            bx[12] = td_qmax;                   /* edges in a unit: max */
-            bx[13] = dj.uo[DUNITS];             /* edges in all units */
+            bx[12] = TDIAG(0, 9) > TDIAG(1, 9) ? TDIAG(0, 9) : TDIAG(1, 9);
+            bx[13] = TDIAG(0, 8) + TDIAG(1, 8); /* edges in all units */
+            bx[19] = td_p1;                     /* of P: add_edges */
             bx[14] = TDIAG(0, 5); bx[15] = TDIAG(0, 6);
             bx[16] = TDIAG(1, 5); bx[17] = TDIAG(1, 6);
             bx[18] = TDIAG(0, 7) + TDIAG(1, 7);  /* edge-rows (toggles) */
@@ -1070,6 +1057,7 @@ static void present(void)
         q = text_str(q, " Q"); q = text_udec(q, bx[12], 1);
         q = text_str(q, " S"); q = text_udec(q, bx[13], 1);
         q = text_str(q, " T"); q = text_udec(q, bx[18], 1);
+        q = text_str(q, " U"); q = text_udec(q, bx[19], 1);
         text_draw(4, TEXT_Y + 5 * TEXT_CH, buf);
         q = buf;
         q = text_str(q, "Y"); q = text_udec(q, bx[14], 1);
