@@ -760,7 +760,11 @@ static void fb_fill(u32 off, u32 n, u8 c)
 #define TEXT_Y  206                     /* 320-byte lines after BLACK324 */
 static u16 t_draw, t_max, n_over, t_flip;
 #ifdef TECHNO_DIAG
-#define TEXT_LINES 7
+#define TEXT_LINES 8
+/* the interference (dk 1): koed[0] calls (VBlanks it ran), koed[1] calls with
+ * 2 or more steps, koed[2] most steps in one call, koed[3] frames drawn,
+ * koed[4] largest A */
+static u32 koed[5];
 /* the bars frame with the largest A: its parts; the wipe's largest A with
  * the full fill (lf) and without (ln) */
 static u32 bx[20];
@@ -1015,6 +1019,11 @@ static void present(void)
             else if (t_draw > ln) ln = t_draw;
         }
         td_fill = 0;
+        if (dk == DK_KOE) {
+            koed[3]++;
+            if (t_draw > koed[4])
+                koed[4] = t_draw;
+        }
 #endif
         for (int y = TEXT_Y; y < TEXT_Y + TEXT_LINES * TEXT_CH; y++) {
             volatile u32 *d = (volatile u32 *)IMG_LINE(y);
@@ -1065,6 +1074,13 @@ static void present(void)
         q = text_str(q, " V"); q = text_udec(q, bx[16], 1);
         q = text_str(q, " G"); q = text_udec(q, bx[17], 1);
         text_draw(4, TEXT_Y + 6 * TEXT_CH, buf);
+        q = buf;
+        q = text_str(q, "KV"); q = text_udec(q, koed[0], 1);
+        q = text_str(q, " KF"); q = text_udec(q, koed[3], 1);
+        q = text_str(q, " K2"); q = text_udec(q, koed[1], 1);
+        q = text_str(q, " KS"); q = text_udec(q, koed[2], 1);
+        q = text_str(q, " KA"); q = text_udec(q, koed[4], 1);
+        text_draw(4, TEXT_Y + 7 * TEXT_CH, buf);
 #endif
         /* the text's colours 1 / 2 -> 254 / 253 (the part uses 0..15) */
         for (int y = TEXT_Y; y < TEXT_Y + TEXT_LINES * TEXT_CH; y++) {
@@ -1551,6 +1567,15 @@ static void band_start(void)            /* KOE.C:283-299 */
 
 int techno_frame(u32 s)
 {
+#ifdef TECHNO_DIAG
+    if (dk == DK_KOE) {         /* the interference: calls (1 a VBlank) */
+        koed[0]++;
+        if (s >= 2)
+            koed[1]++;
+        if (s > koed[2])
+            koed[2] = s;
+    }
+#endif
     apply_pending();
     if (phase == T_DONE)
         return 1;
