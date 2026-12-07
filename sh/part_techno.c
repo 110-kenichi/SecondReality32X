@@ -394,6 +394,10 @@ typedef char techno_state_fits[sizeof(struct techno_state) <= 768 ? 1 : -1];
 static HOT void koe_unit(u32 u)
 {
     const struct koe_job *j = &kj;
+#ifdef TECHNO_DIAG
+    u32 cpu = u >> 8;
+    u16 tk0 = frt_read();
+#endif
     u &= 255;                           /* (the CPU) */
     const u32 *t2 = j->t2;
     for (s32 y = (s32)u * UROWS; y < (s32)(u + 1) * UROWS; y++) {
@@ -451,6 +455,10 @@ static HOT void koe_unit(u32 u)
             d[80] = bswap(mir[-80]) | t2[(bits >> 23) & 0x1FE];
         }
     }
+#ifdef TECHNO_DIAG
+    TDIAG(cpu, 0) += (u16)(frt_read() - tk0);   /* unit times, units */
+    TDIAG(cpu, 2) += 1;
+#endif
 }
 
 /* one bars row group (unit u & 255 = rows u*8..u*8+7; u >> 8: the CPU).
@@ -905,10 +913,13 @@ static void tline(int row, char *buf, char *q)
     text_draw(4, TEXT_Y + row * TEXT_CH, buf);
 }
 #ifdef TECHNO_DIAG
-#define TEXT_LINES 10
+#define TEXT_LINES 11
 /* the interference (dk 1): koed[0] calls (VBlanks it ran), koed[1] calls with
  * 2 or more steps, koed[2] most steps in one call, koed[3] frames drawn,
  * koed[4] largest A */
+/* kp[g]: by sinuspower group g (0 | 1-5 | 6-10 | 11-15): frames, units,
+ * sum of unit times, sum of the slave's mixer time */
+static u32 kp[4][4];
 static u32 koed[9];             /* 5..8: at the largest A: master units,
                                  * wait, slave job, slave mixer */
 static u32 tv = 1, tvd[2];     /* lines 3..8: version, drawn in buffer */
@@ -1230,6 +1241,13 @@ static void present(void)
         td_fill = 0;
         if (dk == DK_KOE) {
             koed[3]++;
+            {
+                int g = kd.power == 0 ? 0 : kd.power <= 5 ? 1 : kd.power <= 10 ? 2 : 3;
+                kp[g][0]++;
+                kp[g][1] += TDIAG(0, 2) + TDIAG(1, 2);
+                kp[g][2] += TDIAG(0, 0) + TDIAG(1, 0);
+                kp[g][3] += TDIAG(1, 4);
+            }
             if (t_draw > koed[4]) {
                 koed[4] = t_draw;
                 koed[5] = td_k;
@@ -1282,14 +1300,25 @@ static void present(void)
         tline(7, buf, q);
         q = buf;
         q = text_str(q, "KA"); q = text_udec(q, koed[4], 1);
-        q = text_str(q, " BT"); q = text_udec(q, bx[20], 1);
+        q = text_str(q, "K"); q = text_udec(q, koed[5], 1);
+        q = text_str(q, "W"); q = text_udec(q, koed[6], 1);
+        q = text_str(q, "J"); q = text_udec(q, koed[7], 1);
+        q = text_str(q, "M"); q = text_udec(q, koed[8], 1);
         tline(8, buf, q);
-        q = buf;
-        q = text_str(q, "KK"); q = text_udec(q, koed[5], 1);
-        q = text_str(q, " KW"); q = text_udec(q, koed[6], 1);
-        q = text_str(q, " KJ"); q = text_udec(q, koed[7], 1);
-        q = text_str(q, " KM"); q = text_udec(q, koed[8], 1);
-        tline(9, buf, q);
+        /* lines 10..11: per sinuspower group g: g:unit time/mixer a frame */
+        for (int r = 0; r < 2; r++) {
+            q = buf;
+            for (int g = 2 * r; g < 2 * r + 2; g++) {
+                const u32 *v = kp[g];
+                q = text_udec(q, (u32)g, 1);
+                q = text_str(q, ":");
+                q = text_udec(q, v[1] ? v[2] / v[1] : 0, 1);
+                q = text_str(q, "-");
+                q = text_udec(q, v[0] ? v[3] / v[0] : 0, 1);
+                q = text_str(q, " ");
+            }
+            tline(9 + r, buf, q);
+        }
         if (tvd[0] && tvd[1])
             text_n = TEXT_LINES;
         }
