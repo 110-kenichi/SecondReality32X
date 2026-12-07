@@ -104,9 +104,9 @@
  * the original does and kept (slots[page][plane], doit1 -> doit2 too, as
  * the pages are); each shown frame is drawn again from the 4 images of the
  * shown page: every edge toggles its plane's bit in a byte buffer (TU,
- * 8 rows x 320 per CPU), then each row is XOR-filled from the left (4
- * pixels a long) into the frame buffer: the colour number of the 4
- * planes. Units of 8 rows for both SH2s; doit_render lists each unit's
+ * 5 rows x 320 in each CPU's on-chip RAM), then each row is XOR-filled
+ * from the left (4 pixels a long) into the frame buffer: the colour
+ * number of the 4 planes. Units of 5 rows for both SH2s; doit_render lists each unit's
  * edges, a unit steps them from its first row (S(k) = (k xc - (dy >> 1))
  * / dy + 1 by a reciprocal) and reads only the longs between its leftmost
  * and rightmost toggle (doit_unit). doit3's window:
@@ -162,8 +162,15 @@ static u32 tdiag[2][5];
 #define S640           640
 #define ROW640(r)      (IMG_BYTE + (u32)(r) * S640)
 #define PAD640         (IMG_BYTE + 200 * S640)          /* 352 x 0 */
-#define UNITS          25
+#define UNITS          25               /* interference: 8 rows a unit */
 #define UROWS          8
+/* bars: 5 rows a unit, so that a CPU's toggle buffer (5 x 320 = 1600
+ * bytes) fits in its 2 KB on-chip RAM (2026-12-07 hardware, build/p6diag:
+ * the edges' byte XOR into the SDRAM buffer was 57 % of the units' time,
+ * e 12309 + g 8283 of B 25359) */
+#define DUNITS         40
+#define DROWS          5
+#define DUNIT_OF(y)    (((y) * 205) >> 10)      /* y / 5 for 0 <= y < 400 */
 
 typedef struct { s16 x, y; } __attribute__((aligned(4))) pt;
 typedef struct {
@@ -188,9 +195,9 @@ typedef struct {
 #define T2_OFF         (OV_OFF + 32016)         /* u32 [256][2] */
 #define KOE_END        (T2_OFF + 2048)
 #define D_OFF          AREA_OFF                 /* (64000 bytes) */
-#define TU_OFF         D_OFF                    /* u8 [2][8][320] (per CPU) */
-#define UL_OFF         (TU_OFF + 2 * UROWS * 320)  /* u16 [EDGE_MAX * 25] */
-#define UO_OFF         (UL_OFF + EDGE_MAX * UNITS * 2) /* u16 [26] */
+#define TU_OFF         D_OFF                    /* u8 [2][5][320] (PC check only) */
+#define UL_OFF         (TU_OFF + 2 * DROWS * 320)  /* u16 [EDGE_MAX * 40] */
+#define UO_OFF         (UL_OFF + EDGE_MAX * DUNITS * 2) /* u16 [41] */
 #define SLOT_HW        (1 + 11 * 33)            /* polys; per poly n, 16 pts */
 #define SLOT_BYTES     ((SLOT_HW * 2 + 3) & ~3)
 #define SLOT_OFF       (D_OFF + 64000)
@@ -199,10 +206,15 @@ typedef struct {
 #define DOIT_END       (EDGE_OFF + EDGE_MAX * 24)
 typedef char techno_work_fits[(KOE_END <= PART_WORK_BYTES &&
                                DOIT_END <= PART_WORK_BYTES &&
-                               UO_OFF + 52 <= SLOT_OFF &&
+                               UO_OFF + 2 * (DUNITS + 1) <= SLOT_OFF &&
                                sizeof(edge) == 24) ? 1 : -1];
 
 #define W(v)           ((s16)(v))       /* the original's 16-bit ints */
+/* CCR (0xFFFFFE92): CP 0x10, TW 0x08, CE 0x01 (sh/start.s CacheControl,
+ * sh/testpat.c cache_mode). TW: two ways stay cache, the other two are
+ * 2 KB RAM at 0xC0000000, one for each CPU. */
+#define SH2_CCR        (*(volatile u8 *)0xFFFFFE92)
+#define ONCHIP_RAM     0xC0000000u
 #define WB             ((u8 *)part_work)
 
 #if defined(__sh__) || defined(__SH2__)
@@ -440,10 +452,10 @@ static HOT void koe_unit(u32 u)
     }
 }
 
-/* one bars row group (unit u & 255 = rows u*8..u*8+7; u >> 8: the CPU).
+/* one bars row group (unit u & 255 = rows u*5..u*5+4; u >> 8: the CPU).
  * As the original: each edge of the unit (its list: doit_render) toggles
- * its bit in each of its rows (drawline) in a toggle buffer TU of the 8
- * rows, then each row is XOR-filled from the left (blit16) into the frame
+ * its bit in each of its rows (drawline) in a toggle buffer TU of the 5
+ * rows (on-chip RAM), then each row is XOR-filled from the left (blit16) into the frame
  * buffer, 4 pixels a long. Only the longs between the unit's leftmost and
  * rightmost toggle are read; outside them the colour is 0 (each plane's
  * toggles in a row come in pairs). A read long that is not 0 is cleared
@@ -454,8 +466,13 @@ static HOT void doit_unit(u32 ua)
 {
     const struct doit_job *j = &dj;
     u32 u = ua & 255, cpu = ua >> 8;
-    s32 r0 = (s32)u * UROWS, r1 = r0 + UROWS;
-    u8 *TU = j->tu + cpu * (UROWS * 320);
+    s32 r0 = (s32)u * DROWS, r1 = r0 + DROWS;
+#if defined(__sh__) || defined(__SH2__)
+    u8 *TU = (u8 *)ONCHIP_RAM;          /* each CPU its own (onchip_on) */
+    (void)cpu;
+#else
+    u8 *TU = j->tu + cpu * (DROWS * 320);
+#endif
     const edge *E = j->e;
     s32 xmin = 320, xmax = -1;
 #ifdef TECHNO_DIAG
@@ -510,7 +527,7 @@ static HOT void doit_unit(u32 ua)
     s32 lo = xmin >> 2, hi = (xmax >> 2) + 1;
     if (hi <= lo)
         lo = hi = 0;
-    for (s32 rr = 0; rr < UROWS; rr++) {
+    for (s32 rr = 0; rr < DROWS; rr++) {
         volatile u32 *f = (volatile u32 *)(FBB + IMG_BYTE + (u32)(r0 + rr) * S324);
         for (s32 i = 0; i < q; i++)
             f[i] = 0;
@@ -549,6 +566,31 @@ static HOT void doit_unit(u32 ua)
 }
 
 
+/* bars: this CPU's toggle buffer in its on-chip RAM, all 0 (the RAM is
+ * undefined after the switch; doit_unit leaves it 0) */
+static void onchip_on(void)
+{
+#if defined(__sh__) || defined(__SH2__)
+    SH2_CCR = 0x10;                     /* purge, cache off */
+    SH2_CCR = 0x09;                     /* TW + CE */
+    volatile u32 *z = (volatile u32 *)ONCHIP_RAM;
+    for (int i = 0; i < DROWS * 320 / 4; i++)
+        z[i] = 0;
+#endif
+}
+
+static void onchip_off(void)
+{
+#if defined(__sh__) || defined(__SH2__)
+    /* no purge: ways 0 / 1 keep their lines (write-through, as before
+     * the switch); ways 2 / 3 were purged by onchip_on. A purge here made
+     * the next frame's doit_render start with an empty cache (ares: P
+     * 2763 -> 6741). */
+    SH2_CCR = 0x00;                     /* cache off */
+    SH2_CCR = 0x01;                     /* CE (all 4 ways cache) */
+#endif
+}
+
 /* JOB_TECHNO: a = 1 interference, 2 bars */
 void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
 {
@@ -556,14 +598,19 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
     u32 tag = SPLIT_SLAVE_TAG(seq);
     cache_purge();
     void (*fn)(u32) = a == 1 ? koe_unit_p : doit_unit_p;
+    u32 n = a == 1 ? UNITS : DUNITS;
+    if (a == 2)
+        onchip_on();
 #ifdef TECHNO_DIAG
     u16 ts0 = frt_read();
     u32 m0 = mixer_ticks_sum;
-    SPLIT(1, tag, UNITS, fn(u | 256),
+    SPLIT(1, tag, n, fn(u | 256),
           { TDIAG(1, 3) = (u16)(frt_read() - ts0); TDIAG(1, 4) = mixer_ticks_sum - m0; });
 #else
-    SPLIT(1, tag, UNITS, fn(u | 256), );     /* (koe_unit: u < 25) */
+    SPLIT(1, tag, n, fn(u | 256), );
 #endif
+    if (a == 2)
+        onchip_off();
 }
 
 #ifdef TECHNO_DIAG
@@ -577,17 +624,22 @@ static void run_units(u32 a)
         for (int k = 0; k < 5; k++)
             TDIAG(c, k) = 0;
 #endif
-    split_post(JOB_TECHNO, a, 0, UNITS);
-    u32 w = SPLIT(0, 0, UNITS, fn(u), );
+    u32 n = a == 1 ? UNITS : DUNITS;
+    split_post(JOB_TECHNO, a, 0, n);
+    if (a == 2)
+        onchip_on();
+    u32 w = SPLIT(0, 0, n, fn(u), );
 #ifdef TECHNO_DIAG
     u16 tw0 = frt_read();
     u32 m2 = TDIAG(0, 2);
 #endif
-    SPLIT_REST(w, UNITS, fn(u));
+    SPLIT_REST(w, n, fn(u));
 #ifdef TECHNO_DIAG
     td_w = (u16)(frt_read() - tw0);     /* wait for the slave + its rest */
     td_rest = TDIAG(0, 2) - m2;
 #endif
+    if (a == 2)
+        onchip_off();
 }
 
 /* ---- tables ---- */
@@ -861,19 +913,19 @@ static void doit_render(void)
         n = add_edges(e, n, slot(disp_page, q), 1 << q);
     /* each unit's edges (rows y1..y2-1, y2 <= 199) */
     u16 *uo = (u16 *)(WB + UO_OFF), *ul = (u16 *)(WB + UL_OFF);
-    for (int u = 0; u <= UNITS; u++)
+    for (int u = 0; u <= DUNITS; u++)
         uo[u] = 0;
     for (int i = 0; i < n; i++)
-        for (int u = e[i].y1 >> 3; u <= (e[i].y2 - 1) >> 3; u++)
+        for (int u = DUNIT_OF(e[i].y1); u <= DUNIT_OF(e[i].y2 - 1); u++)
             uo[u + 1]++;
-    for (int u = 0; u < UNITS; u++)
+    for (int u = 0; u < DUNITS; u++)
         uo[u + 1] = (u16)(uo[u + 1] + uo[u]);
     {
-        u16 pos[UNITS];
-        for (int u = 0; u < UNITS; u++)
+        u16 pos[DUNITS];
+        for (int u = 0; u < DUNITS; u++)
             pos[u] = uo[u];
         for (int i = 0; i < n; i++)
-            for (int u = e[i].y1 >> 3; u <= (e[i].y2 - 1) >> 3; u++)
+            for (int u = DUNIT_OF(e[i].y1); u <= DUNIT_OF(e[i].y2 - 1); u++)
                 ul[pos[u]++] = (u16)i;
     }
     dj.tu = WB + TU_OFF;
@@ -1592,7 +1644,7 @@ int techno_frame(u32 s)
                     slot(i >> 2, i & 3)[0] = 0;
                 {                       /* doit_unit leaves them 0 */
                     u32 *z = (u32 *)(WB + TU_OFF);
-                    for (int i = 0; i < 2 * UROWS * 320 / 4; i++)
+                    for (int i = 0; i < 2 * DROWS * 320 / 4; i++)
                         z[i] = 0;
                 }
                 phase = T_DOIT;
