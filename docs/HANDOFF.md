@@ -166,7 +166,7 @@ move) と毎フレーム画面を比べて確かめた (スレーブの取る単
 
 ## 6. 次にやること
 
-1. TECHNO の実機計測: バーが X 25000 弱 (2026-12-07 実機)。切り分け用 `build/p6diag` (`-DTECHNO_DIAG`、3〜5 行目に B P W K R / e f g h / J M L N) の実機の値待ち。PANIC (`build/p7`) の実機確認。PLZPART (`build/p10prof`) と 3DSINFLD (`build/p13prof`) の実機計測。次は DDSTARS / JPLOGO … (`docs/parts.md` の順)。
+1. TECHNO の実機計測: バーが X 25000 弱 (2026-12-07 実機)。切り分け用 `build/p6diag` (`-DTECHNO_DIAG`、9 行: 3〜6 行目は辺の時間を測らないフレームの最大、7 行目は 1 フレームおきに測る辺の準備 / ステップ、8〜9 行目はモアレの VBlank・フレーム数) の実機の値待ち。オンチップ RAM (5 行単位) と単位ごとの一覧なしの版は、計測が重かった版の値 (B 47205) を見てユーザーの指示で戻した (2026-12-07)。計測の文字は 32bit 書き込みで描く (1 バイトずつ読み書きすると 1 フレーム約 0.5 秒かかり、モアレが止まって見えた)。PANIC (`build/p7`) の実機確認。PLZPART (`build/p10prof`) と 3DSINFLD (`build/p13prof`) の実機計測。次は DDSTARS / JPLOGO … (`docs/parts.md` の順)。
 
 未解決 (2026-12-06、ユーザー報告): 実機で、高音で長く伸びるシンセストリングス
 (MUSIC0 の HiStrings、ステップ 3.8〜5.0) のループ点あたりでプツプツ鳴る。ALKU と ENDSCRL で
