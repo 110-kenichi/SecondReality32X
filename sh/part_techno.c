@@ -172,7 +172,6 @@ typedef struct {
     s16 qd, r;                          /* xc = q dy + r, qd = q dir */
     u32 rc;                             /* ceil(2^32 / dy) */
 } edge;
-typedef struct { s16 x, b; u32 key; } cst;     /* C: an edge at row key & 255 */
 
 /* part_work */
 #define CODE_OFF       0
@@ -199,12 +198,9 @@ typedef struct { s16 x, b; u32 key; } cst;     /* C: an edge at row key & 255 */
 #define EDGE_OFF       (SLOT_OFF + 32 * SLOT_BYTES)
 #define EDGE_MAX       (4 * 11 * 16)
 #define DOIT_END       (EDGE_OFF + EDGE_MAX * 24)
-/* diag variants (TECHNO_DIAG): C's edge states (master), A's nibble table */
-#define CS_OFF         ((UO_OFF + 52 + 3) & ~3)  /* cst [EDGE_MAX] */
-#define XT_OFF         (CS_OFF + EDGE_MAX * 8)   /* u16 [256] */
 typedef char techno_work_fits[(KOE_END <= PART_WORK_BYTES &&
                                DOIT_END <= PART_WORK_BYTES &&
-                               XT_OFF + 512 <= SLOT_OFF &&
+                               UO_OFF + 52 <= SLOT_OFF &&
                                sizeof(edge) == 24) ? 1 : -1];
 
 #define W(v)           ((s16)(v))       /* the original's 16-bit ints */
@@ -243,13 +239,6 @@ struct doit_job {
     s32 tm;                             /* diag: time each edge */
     const edge *e;
     s32 n, q;                           /* edges; FB long of image long 0 */
-    /* diag variants: vb no unit lists, vc the master carries its edges'
-     * x / b to its next unit (cs, key gen << 8 | row), va 4-bit toggles in
-     * on-chip RAM (xt: byte -> 2 pixel bytes) */
-    s32 vb, vc, va;
-    u32 gen;
-    cst *cs;
-    const u16 *xt;
 };
 
 /* the part's state, in part_work (SDRAM is full, see the top); zeroed by
@@ -471,36 +460,12 @@ static HOT void koe_unit(u32 u)
  * (TU stays 0). An edge's x and b at the unit's first row: S(k) (see the
  * top); a row step: b += xc; while (b >= 0) { x += dir; b -= dy } = b +=
  * r; if (b >= 0) { x += dir; b -= dy } x += q dir (b is in -dy..0). */
-#if defined(TECHNO_DIAG) || defined(TECHNO_VARS)    /* (VARS: host check) */
-#define VB j->vb
-#define VC j->vc
-#define VA j->va
-#else
-#define VB 0
-#define VC 0
-#define VA 0
-#endif
-/* CCR (0xFFFFFE92): CP 0x10, TW 0x08, CE 0x01 (sh/start.s CacheControl;
- * TW: ways 2 / 3 become 2 KB RAM at 0xC0000000, each CPU its own) */
-#define SH2_CCR        (*(volatile u8 *)0xFFFFFE92)
-#define ONCHIP_RAM     0xC0000000u
 static HOT void doit_unit(u32 ua)
 {
     const struct doit_job *j = &dj;
     u32 u = ua & 255, cpu = ua >> 8;
     s32 r0 = (s32)u * UROWS, r1 = r0 + UROWS;
-    s32 va = VA, vb = VB;
     u8 *TU = j->tu + cpu * (UROWS * 320);
-    const u16 *xt = j->xt;
-#if defined(__sh__) || defined(__SH2__)
-    if (va) {                           /* variant A' (onchip_on) */
-        TU = (u8 *)ONCHIP_RAM;
-        xt = (const u16 *)(ONCHIP_RAM + UROWS * 160);
-    }
-#endif
-    s32 carry = VC && cpu == 0;
-    cst *cs = j->cs;
-    u32 key = j->gen << 8 | (u32)r0;
     const edge *E = j->e;
     s32 xmin = 320, xmax = -1;
 #ifdef TECHNO_DIAG
@@ -513,28 +478,8 @@ static HOT void doit_unit(u32 ua)
     u32 hits = 0, rows = 0, ys = 0, zs = 0, tm = (u32)j->tm;
     u16 te0 = 0, te1 = 0;
 #endif
-    const u16 *l = 0, *le = 0;
-    s32 ie = 0, ne = 0;
-    if (vb)
-        ne = j->n;
-    else {
-        l = j->ul + j->uo[u];
-        le = j->ul + j->uo[u + 1];
-    }
-    for (;;) {
-        u32 idx;
-        if (vb) {                       /* variant B: every edge */
-            if (ie >= ne)
-                break;
-            idx = (u32)ie++;
-            if (E[idx].y1 >= r1 || E[idx].y2 <= r0)     /* rows y1..y2-1 */
-                continue;
-        } else {
-            if (l >= le)
-                break;
-            idx = *l++;
-        }
-        const edge *e = E + idx;
+    for (const u16 *l = j->ul + j->uo[u], *le = j->ul + j->uo[u + 1]; l < le; l++) {
+        const edge *e = E + *l;
 #ifdef TECHNO_DIAG
         if (tm)
             te0 = frt_read();
@@ -545,9 +490,6 @@ static HOT void doit_unit(u32 ua)
         if (k0 <= 0) {
             k0 = 0;
             b = -e->h;
-        } else if (carry && cs[idx].key == key) {   /* variant C */
-            x = cs[idx].x;
-            b = cs[idx].b;
         } else {                        /* x after k0 rows (see the top) */
             s32 n = k0 * e->xc - e->h, st = 0;
             if (n >= 0)
@@ -558,6 +500,7 @@ static HOT void doit_unit(u32 ua)
         s32 nr = (y2 < r1 ? y2 : r1) - (y1 + k0);
         s32 qd = e->qd, r = e->r, dy = e->dy, dir = e->dir;
         u8 bit = (u8)e->bit;
+        u8 *p = TU + (y1 + k0 - r0) * 320 + x;
         if (x < xmin)
             xmin = x;
         if (x > xmax)
@@ -569,53 +512,23 @@ static HOT void doit_unit(u32 ua)
             ys += (u16)(te1 - te0);
         }
 #endif
-        if (va) {                       /* left pixel in the high nibble */
-            u8 *pr = TU + (y1 + k0 - r0) * 160;
-            u32 bh = (u32)bit << 4, bx2 = bh ^ bit;
-            for (;;) {
-                pr[x >> 1] ^= (u8)(bh ^ (bx2 & (0u - ((u32)x & 1))));
-                if (--nr <= 0)
-                    break;
-                s32 st = qd;
-                b += r;
-                if (b >= 0) {
-                    st += dir;
-                    b -= dy;
-                }
-                pr += 160;
-                x += st;
-            }
-        } else {
-            u8 *p = TU + (y1 + k0 - r0) * 320 + x;
-            for (;;) {
-                *p ^= bit;
-                if (--nr <= 0)
-                    break;
-                s32 st = qd;
-                b += r;
-                if (b >= 0) {
-                    st += dir;
-                    b -= dy;
-                }
-                p += 320 + st;
-                x += st;
-            }
-        }
-        if (x < xmin)                   /* (x is monotonic) */
-            xmin = x;
-        if (x > xmax)
-            xmax = x;
-        if (carry && y2 > r1) {         /* C: x / b at row r1 */
+        for (;;) {
+            *p ^= bit;
+            if (--nr <= 0)
+                break;
             s32 st = qd;
             b += r;
             if (b >= 0) {
                 st += dir;
                 b -= dy;
             }
-            cs[idx].x = (s16)(x + st);
-            cs[idx].b = (s16)b;
-            cs[idx].key = key + UROWS;
+            p += 320 + st;
+            x += st;
         }
+        if (x < xmin)                   /* (x is monotonic) */
+            xmin = x;
+        if (x > xmax)
+            xmax = x;
 #ifdef TECHNO_DIAG
         if (tm)
             zs += (u16)(frt_read() - te1);
@@ -633,50 +546,6 @@ static HOT void doit_unit(u32 ua)
     s32 q = j->q, n = 81 - q;
     if (n > 80)
         n = 80;
-    if (va) {                           /* 8 pixels a toggle long */
-        s32 lo = xmin >> 3, hi = (xmax >> 3) + 1;
-        if (hi <= lo)
-            lo = hi = 0;
-        s32 z = 2 * lo < n ? 2 * lo : n;
-        for (s32 rr = 0; rr < UROWS; rr++) {
-            volatile u32 *f = (volatile u32 *)(FBB + IMG_BYTE + (u32)(r0 + rr) * S324);
-            for (s32 i = 0; i < q; i++)
-                f[i] = 0;
-            f += q;
-            if (q == 0)
-                f[80] = 0;
-            u32 *tl = (u32 *)(TU + rr * 160);
-            s32 k = 0;
-            for (; k < z; k++)
-                f[k] = 0;
-            u32 cc = 0, c8 = 0;
-            k = 2 * lo;
-            for (s32 i = lo; i < hi; i++, k += 2) {
-                u32 L = tl[i], h, g;
-                if (L) {
-                    tl[i] = 0;
-                    L = LOADBE(&L);
-                    L ^= L >> 4;
-                    L ^= L >> 8;
-                    L ^= L >> 16;
-                    L ^= cc;
-                    c8 = L & 15;
-                    cc = c8 * 0x11111111u;
-                    c8 *= 0x01010101u;
-                    h = (u32)xt[L >> 24] << 16 | xt[(L >> 16) & 255];
-                    g = (u32)xt[(L >> 8) & 255] << 16 | xt[L & 255];
-                } else {
-                    h = g = c8;
-                }
-                if (k < n)
-                    f[k] = h;
-                if (k + 1 < n)
-                    f[k + 1] = g;
-            }
-            for (; k < n; k++)
-                f[k] = 0;
-        }
-    } else {
     s32 lo = xmin >> 2, hi = (xmax >> 2) + 1;
     if (hi <= lo)
         lo = hi = 0;
@@ -710,37 +579,11 @@ static HOT void doit_unit(u32 ua)
         for (; i < n; i++)
             f[i] = 0;
     }
-    }
 #ifdef TECHNO_DIAG
     u16 td2 = frt_read();
     TDIAG(cpu, 0) += (u16)(td1 - td0);
     TDIAG(cpu, 1) += (u16)(td2 - td1);
     TDIAG(cpu, 2) += 1;
-#endif
-}
-
-/* variant A': this CPU's toggle buffer (1280 bytes, all 0) and the
- * nibble table in its on-chip RAM (379a253: purge when turning it on, not
- * when turning it off) */
-static void onchip_on(void)
-{
-#if defined(__sh__) || defined(__SH2__)
-    SH2_CCR = 0x10;                     /* purge, cache off */
-    SH2_CCR = 0x09;                     /* TW + CE */
-    volatile u32 *z = (volatile u32 *)ONCHIP_RAM;
-    for (int i = 0; i < UROWS * 160 / 4; i++)
-        z[i] = 0;
-    const u32 *x = (const u32 *)dj.xt;
-    for (int i = 0; i < 128; i++)
-        z[UROWS * 160 / 4 + i] = x[i];
-#endif
-}
-
-static void onchip_off(void)
-{
-#if defined(__sh__) || defined(__SH2__)
-    SH2_CCR = 0x00;                     /* cache off */
-    SH2_CCR = 0x01;                     /* CE (all 4 ways cache) */
 #endif
 }
 
@@ -753,9 +596,6 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
     cache_purge();
     void (*fn)(u32) = a == 1 ? koe_unit_p : doit_unit_p;
     u32 n = UNITS;
-    int oc = a == 2 && dj.va;
-    if (oc)
-        onchip_on();
 #ifdef TECHNO_DIAG
     u16 ts0 = frt_read();
     u32 m0 = mixer_ticks_sum;
@@ -764,16 +604,11 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
 #else
     SPLIT(1, tag, n, fn(u | 256), );
 #endif
-    if (oc)
-        onchip_off();
 }
 
 #ifdef TECHNO_DIAG
 static u16 td_w, td_rest, td_p, td_p1, td_fill;
 static u32 td_frames, td_k;
-/* variants, 4 frames each (the first not counted): 0 as is, 1 B, 2 C,
- * 3 A', 4 B + C + A'; per variant frames, sum A, max A, sum P, sum W */
-static u32 td_var, td_vf, vs[5][5];
 #endif
 static void run_units(u32 a)
 {
@@ -785,9 +620,6 @@ static void run_units(u32 a)
 #endif
     u32 n = UNITS;
     split_post(JOB_TECHNO, a, 0, n);
-    int oc = a == 2 && dj.va;
-    if (oc)
-        onchip_on();
     u32 w = SPLIT(0, 0, n, fn(u), );
 #ifdef TECHNO_DIAG
     u16 tw0 = frt_read();
@@ -799,8 +631,6 @@ static void run_units(u32 a)
     td_rest = TDIAG(0, 2) - m2;
     td_k = w < n ? SPLIT_NUM(SPLIT_CT(split_from)) : n;   /* master's units */
 #endif
-    if (oc)
-        onchip_off();
 }
 
 /* ---- tables ---- */
@@ -1092,37 +922,10 @@ static void doit_render(void)
         n = add_edges(e, n, slot(disp_page, q), 1 << q);
 #ifdef TECHNO_DIAG
     td_p1 = (u16)(frt_read() - tp);
-    dj.tm = 0;                          /* (no edge times: variants) */
-    ++td_frames;
-    if (++td_vf >= 4) {
-        td_vf = 0;
-        if (++td_var >= 5)
-            td_var = 0;
-    }
-    dj.vb = td_var == 1 || td_var == 4;
-    dj.vc = td_var == 2 || td_var == 4;
-    dj.va = td_var == 3 || td_var == 4;
+    dj.tm = (s32)(++td_frames & 1);
 #endif
-#ifdef TECHNO_VARS
-    {
-        extern int techno_vars;
-        dj.vb = techno_vars & 1;
-        dj.vc = techno_vars >> 1 & 1;
-        dj.va = techno_vars >> 2 & 1;
-    }
-#endif
-    if (!dj.xt) {                       /* A': byte -> 2 pixels (the area
-                                         * is the interference's before) */
-        u16 *xt = (u16 *)(WB + XT_OFF);
-        for (int v = 0; v < 256; v++)
-            xt[v] = (u16)((v >> 4) << 8 | (v & 15));
-    }
-    dj.gen++;
-    dj.cs = (cst *)(WB + CS_OFF);
-    dj.xt = (const u16 *)(WB + XT_OFF);
     /* each unit's edges (rows y1..y2-1, y2 <= 199) */
     u16 *uo = (u16 *)(WB + UO_OFF), *ul = (u16 *)(WB + UL_OFF);
-    if (!dj.vb) {
     for (int u = 0; u <= UNITS; u++)
         uo[u] = 0;
     for (int i = 0; i < n; i++)
@@ -1137,7 +940,6 @@ static void doit_render(void)
         for (int i = 0; i < n; i++)
             for (int u = e[i].y1 >> 3; u <= (e[i].y2 - 1) >> 3; u++)
                 ul[pos[u]++] = (u16)i;
-    }
     }
     dj.tu = WB + TU_OFF;
     dj.ul = ul;
@@ -1211,17 +1013,6 @@ static void present(void)
             bx[16] = TDIAG(1, 5); bx[17] = TDIAG(1, 6);
             tv++;
         }
-        if (dk == DK_DOIT && td_vf != 0) {
-            u32 *v = vs[td_var];
-            v[0]++;
-            v[1] += t_draw;
-            if (t_draw > v[2])
-                v[2] = t_draw;
-            v[3] += td_p;
-            v[4] += td_w;
-            if (td_vf == 3)
-                tv++;
-        }
         if (dk == DK_DOIT && !dj.tm && t_draw > bx[0]) {
             bx[0] = t_draw; bx[1] = td_p; bx[2] = td_w; bx[3] = TDIAG(0, 2);
             bx[4] = td_rest; bx[5] = TDIAG(0, 0); bx[6] = TDIAG(0, 1);
@@ -1273,39 +1064,50 @@ static void present(void)
         q = text_str(q, "O"); q = text_udec(q, n_over, 1);
         q = text_str(q, " D"); q = text_udec(q, (u32)dk, 1);
         q = text_str(q, " E"); q = text_udec(q, (u32)dj.n, 1);
+        q = text_str(q, " T"); q = text_udec(q, SHARED->s_mix2_bad, 1);
         tline(1, buf, q);
 #ifdef TECHNO_DIAG
         /* lines 3..8 only when they changed, in each buffer; not while
          * the interference runs (they stay still there) */
         if (dk != DK_KOE && tvd[bb] != tv) {
         tvd[bb] = tv;
-        /* lines 3..7: variant 0..4: average A, largest A, average P,
-         * average W (diag-only divisions) */
-        for (int k = 0; k < 5; k++) {
-            const u32 *v = vs[k];
-            u32 c = v[0] ? v[0] : 1;
-            q = buf;
-            q = text_udec(q, (u32)k, 1);
-            q = text_str(q, "A"); q = text_udec(q, v[1] / c, 1);
-            q = text_str(q, "X"); q = text_udec(q, v[2], 1);
-            q = text_str(q, "P"); q = text_udec(q, v[3] / c, 1);
-            q = text_str(q, "W"); q = text_udec(q, v[4] / c, 1);
-            tline(2 + k, buf, q);
-        }
         q = buf;
-#ifdef MIX_AB
-        /* line 8: average FRT counts a sound buffer, per-sample mixer (O)
-         * and mix_seg (N), each every other buffer (sh/mixer.c) */
-        q = text_str(q, "MO"); q = text_udec(q, mix_ab[1][1] ? mix_ab[1][0] / mix_ab[1][1] : 0, 1);
-        q = text_str(q, " MN"); q = text_udec(q, mix_ab[0][1] ? mix_ab[0][0] / mix_ab[0][1] : 0, 1);
-        q = text_str(q, " N"); q = text_udec(q, mix_ab[0][1], 1);
-        q = text_str(q, " T"); q = text_udec(q, SHARED->s_mix2_bad, 1);
-#else
+        q = text_str(q, "B"); q = text_udec(q, bx[0], 1);
+        q = text_str(q, " P"); q = text_udec(q, bx[1], 1);
+        q = text_str(q, " W"); q = text_udec(q, bx[2], 1);
+        q = text_str(q, " K"); q = text_udec(q, bx[3], 1);
+        q = text_str(q, " R"); q = text_udec(q, bx[4], 1);
+        tline(2, buf, q);
+        q = buf;
+        q = text_str(q, "E"); q = text_udec(q, bx[5], 1);
+        q = text_str(q, " F"); q = text_udec(q, bx[6], 1);
+        q = text_str(q, " G"); q = text_udec(q, bx[7], 1);
+        q = text_str(q, " H"); q = text_udec(q, bx[8], 1);
+        tline(3, buf, q);
+        q = buf;
+        q = text_str(q, "J"); q = text_udec(q, bx[9], 1);
+        q = text_str(q, " M"); q = text_udec(q, bx[10], 1);
+        q = text_str(q, " L"); q = text_udec(q, lf, 1);
+        q = text_str(q, " N"); q = text_udec(q, ln, 1);
+        tline(4, buf, q);
+        q = buf;
+        q = text_str(q, "C"); q = text_udec(q, bx[11], 1);
+        q = text_str(q, " Q"); q = text_udec(q, bx[12], 1);
+        q = text_str(q, " S"); q = text_udec(q, bx[13], 1);
+        q = text_str(q, " T"); q = text_udec(q, bx[18], 1);
+        q = text_str(q, " U"); q = text_udec(q, bx[19], 1);
+        tline(5, buf, q);
+        q = buf;
+        q = text_str(q, "Y"); q = text_udec(q, bx[14], 1);
+        q = text_str(q, " Z"); q = text_udec(q, bx[15], 1);
+        q = text_str(q, " V"); q = text_udec(q, bx[16], 1);
+        q = text_str(q, " I"); q = text_udec(q, bx[17], 1);
+        tline(6, buf, q);
+        q = buf;
         q = text_str(q, "KV"); q = text_udec(q, koed[0], 1);
         q = text_str(q, " KF"); q = text_udec(q, koed[3], 1);
         q = text_str(q, " K2"); q = text_udec(q, koed[1], 1);
         q = text_str(q, " KS"); q = text_udec(q, koed[2], 1);
-#endif
         tline(7, buf, q);
         q = buf;
         q = text_str(q, "KA"); q = text_udec(q, koed[4], 1);

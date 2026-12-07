@@ -172,12 +172,6 @@ static int next_tick(void)
 #define MIX_PIECE   64
 static u32 mix_b, mix_done, mix_c0, mix_dt;
 static u8 mix_open;
-#ifdef MIX_AB
-/* measurement build: every other buffer by the per-sample mixer (as
- * before 2026-12-07); mix_ab[old][0] FRT counts, [1] buffers */
-static u32 mix_old;
-u32 mix_ab[2][2];
-#endif
 
 static void mix_begin(u32 b)
 {
@@ -185,12 +179,7 @@ static void mix_begin(u32 b)
     buf_zinfo[b] = zinfo_now;
     buf_ticks[b] = ticks_now;
     mixed_voices = 0;
-#ifdef MIX_AB
-    mix_old ^= 1;
-    if (mix_old)
-        for (u32 i = 0; i < BUF_SAMPLES; i++)
-            acc[0][i] = acc[1][i] = 0;
-#endif
+
     mix_b = b;
     mix_done = 0;
     mix_c0 = cmd_count;
@@ -209,17 +198,6 @@ static void mix_upto(u32 lim)
         } else if (tick_left < n) {
             n = tick_left;
         }
-#ifdef MIX_AB
-        if (mix_old) {
-            for (int i = 0; i < 8; i++) {
-                voice *v = &vc[i];
-                if (v->active && !v->ended && v->data) {
-                    mixed_voices |= 1u << i;
-                    mix_voice(v, &acc[v->right][mix_done], n);
-                }
-            }
-        } else
-#endif
         if (n)
             mix_seg(vc, acc[0], acc[1], mix_done, n, &mixed_voices);
         mix_done += n;
@@ -270,10 +248,7 @@ static int mix_piece(void)
     mix_dt = 0;
     sh->s_mix_ticks = dt;
     mixer_ticks_sum += dt;
-#ifdef MIX_AB
-    mix_ab[mix_old][0] += dt;
-    mix_ab[mix_old][1]++;
-#endif
+
     if (dt > sh->s_mix_max) {               /* where the worst buffer was */
         sh->s_mix_max = dt;
         sh->s_max_buffer = sh->s_mix_buffers;
