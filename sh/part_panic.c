@@ -35,6 +35,12 @@
  * Then U2.ASM:830-849 (after exe7): wait while dis_musplus() >= 0, then
  * while it is <= 0.
  *
+ * Here as the C++ version (user decision 2026-12-07 "C++版に合わせて",
+ * after the original's wait did not go on to MNTSCRL on hardware): no
+ * sleep(1) (Parts/PANIC/SHUTDOWN.cpp ends after the dot, :128-141), and
+ * main.cpp:205-217 waits while getPlusFlags() >= 0, then while it is
+ * < 0: it goes on at >= 0 (the original at > 0).
+ *
  * ---- Here ----
  *
  * The 200 display rows are the original's double-scanned rows, one to
@@ -62,7 +68,7 @@
 #define F_ERASE  14
 #define F_DOT    60
 #define F_PULSE  61
-#define F_END    191            /* 121 + 70 (sleep(1)) */
+#define F_END    121            /* C++: no sleep(1) (original 191) */
 
 static const u8 squash_a[11] = { 32, 26, 21, 17, 14, 11, 9, 7, 5, 4, 3 };
 
@@ -197,12 +203,12 @@ int panic_frame(u32 steps70)
         }
         return 0;
     }
-    /* U2.ASM:830-849 (reached or passed: each VBlank is looked at) */
+    /* C++ main.cpp:205-217 (reached or passed: each VBlank is looked at) */
     int a = demo_musplus();
     if (gate == 0) {
         if (a < 0)
             gate = 1;
         return 0;
     }
-    return a > 0;
+    return a >= 0;
 }
