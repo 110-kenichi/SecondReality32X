@@ -758,13 +758,22 @@ static void fb_fill(u32 off, u32 n, u8 c)
 
 #ifdef PART_PROF
 #define TEXT_Y  206                     /* 320-byte lines after BLACK324 */
-static u16 t_draw, t_max, n_over, t_flip;
+static u16 t_draw, t_max, n_over;
+/* measurement line row: buf .. q padded with spaces to 26 cells */
+static void tline(int row, char *buf, char *q)
+{
+    while (q < buf + 26)
+        *q++ = ' ';
+    *q = 0;
+    text_draw(4, TEXT_Y + row * TEXT_CH, buf);
+}
 #ifdef TECHNO_DIAG
 #define TEXT_LINES 8
 /* the interference (dk 1): koed[0] calls (VBlanks it ran), koed[1] calls with
  * 2 or more steps, koed[2] most steps in one call, koed[3] frames drawn,
  * koed[4] largest A */
 static u32 koed[5];
+static u32 tv = 1, tvd[2];     /* lines 3..8: version, drawn in buffer */
 /* the bars frame with the largest A: its parts; the wipe's largest A with
  * the full fill (lf) and without (ln) */
 static u32 bx[20];
@@ -772,6 +781,7 @@ static u16 lf, ln;
 #else
 #define TEXT_LINES 2
 #endif
+static int text_n = 2;          /* lines shown (diag: 8 once drawn) */
 #endif
 
 /* back buffer line table: S324 rows from byte t */
@@ -785,7 +795,7 @@ static void lines324(u32 t)
         lt[i] = (u16)(byte >> 1);
     }
 #ifdef PART_PROF
-    for (int i = 0; i < TEXT_LINES * TEXT_CH; i++)
+    for (int i = 0; i < text_n * TEXT_CH; i++)
         lt[IMG_TOP + 2 + i] = (u16)((IMG_BYTE + (u32)(TEXT_Y + i) * IMG_W) >> 1);
 #endif
 }
@@ -1013,10 +1023,11 @@ static void present(void)
             bx[14] = TDIAG(0, 5); bx[15] = TDIAG(0, 6);
             bx[16] = TDIAG(1, 5); bx[17] = TDIAG(1, 6);
             bx[18] = TDIAG(0, 7) + TDIAG(1, 7);  /* edge-rows (toggles) */
+            tv++;
         }
         if (dk == DK_PLAIN) {
-            if (td_fill) { if (t_draw > lf) lf = t_draw; }
-            else if (t_draw > ln) ln = t_draw;
+            if (td_fill) { if (t_draw > lf) { lf = t_draw; tv++; } }
+            else if (t_draw > ln) { ln = t_draw; tv++; }
         }
         td_fill = 0;
         if (dk == DK_KOE) {
@@ -1025,69 +1036,72 @@ static void present(void)
                 koed[4] = t_draw;
         }
 #endif
-        for (int y = TEXT_Y; y < TEXT_Y + TEXT_LINES * TEXT_CH; y++) {
-            volatile u32 *d = (volatile u32 *)IMG_LINE(y);
-            for (int i = 0; i < IMG_W / 4; i++)
-                d[i] = 0;
-        }
+        /* longs only, in the part's free colours 254 / 253, each line
+         * padded to 26 cells (no clearing). Reading the frame buffer
+         * byte by byte to recolour the text took the 8-line diag build
+         * about 0.5 s a frame (2026-12-07 hardware: the interference
+         * updated about twice a second). */
+        text_colors(254, 253);
         char buf[40], *q = buf;
         q = text_str(q, "A"); q = text_udec(q, t_draw, 1);
         q = text_str(q, " X"); q = text_udec(q, t_max, 1);
         q = text_str(q, " F"); q = text_udec(q, SHARED->s_mix_late, 1);
         q = text_str(q, " U"); q = text_udec(q, SHARED->s_underruns, 1);
-        text_draw(4, TEXT_Y, buf);
+        tline(0, buf, q);
         q = buf;
         q = text_str(q, "O"); q = text_udec(q, n_over, 1);
         q = text_str(q, " D"); q = text_udec(q, (u32)dk, 1);
         q = text_str(q, " E"); q = text_udec(q, (u32)dj.n, 1);
-        text_draw(4, TEXT_Y + TEXT_CH, buf);
+        tline(1, buf, q);
 #ifdef TECHNO_DIAG
+        /* lines 3..8 only when they changed, in each buffer; not while
+         * the interference runs (they stay still there) */
+        if (dk != DK_KOE && tvd[bb] != tv) {
+        tvd[bb] = tv;
         q = buf;
         q = text_str(q, "B"); q = text_udec(q, bx[0], 1);
         q = text_str(q, " P"); q = text_udec(q, bx[1], 1);
         q = text_str(q, " W"); q = text_udec(q, bx[2], 1);
         q = text_str(q, " K"); q = text_udec(q, bx[3], 1);
         q = text_str(q, " R"); q = text_udec(q, bx[4], 1);
-        text_draw(4, TEXT_Y + 2 * TEXT_CH, buf);
+        tline(2, buf, q);
         q = buf;
         q = text_str(q, "e"); q = text_udec(q, bx[5], 1);
         q = text_str(q, " f"); q = text_udec(q, bx[6], 1);
         q = text_str(q, " g"); q = text_udec(q, bx[7], 1);
         q = text_str(q, " h"); q = text_udec(q, bx[8], 1);
-        text_draw(4, TEXT_Y + 3 * TEXT_CH, buf);
+        tline(3, buf, q);
         q = buf;
         q = text_str(q, "J"); q = text_udec(q, bx[9], 1);
         q = text_str(q, " M"); q = text_udec(q, bx[10], 1);
         q = text_str(q, " L"); q = text_udec(q, lf, 1);
         q = text_str(q, " N"); q = text_udec(q, ln, 1);
-        text_draw(4, TEXT_Y + 4 * TEXT_CH, buf);
+        tline(4, buf, q);
         q = buf;
         q = text_str(q, "C"); q = text_udec(q, bx[11], 1);
         q = text_str(q, " Q"); q = text_udec(q, bx[12], 1);
         q = text_str(q, " S"); q = text_udec(q, bx[13], 1);
         q = text_str(q, " T"); q = text_udec(q, bx[18], 1);
         q = text_str(q, " U"); q = text_udec(q, bx[19], 1);
-        text_draw(4, TEXT_Y + 5 * TEXT_CH, buf);
+        tline(5, buf, q);
         q = buf;
         q = text_str(q, "Y"); q = text_udec(q, bx[14], 1);
         q = text_str(q, " Z"); q = text_udec(q, bx[15], 1);
         q = text_str(q, " V"); q = text_udec(q, bx[16], 1);
         q = text_str(q, " G"); q = text_udec(q, bx[17], 1);
-        text_draw(4, TEXT_Y + 6 * TEXT_CH, buf);
+        tline(6, buf, q);
         q = buf;
         q = text_str(q, "KV"); q = text_udec(q, koed[0], 1);
         q = text_str(q, " KF"); q = text_udec(q, koed[3], 1);
         q = text_str(q, " K2"); q = text_udec(q, koed[1], 1);
         q = text_str(q, " KS"); q = text_udec(q, koed[2], 1);
         q = text_str(q, " KA"); q = text_udec(q, koed[4], 1);
-        text_draw(4, TEXT_Y + 7 * TEXT_CH, buf);
-#endif
-        /* the text's colours 1 / 2 -> 254 / 253 (the part uses 0..15) */
-        for (int y = TEXT_Y; y < TEXT_Y + TEXT_LINES * TEXT_CH; y++) {
-            volatile u8 *d = IMG_LINE(y);
-            for (int i = 0; i < IMG_W; i++)
-                d[i] = d[i] == PAL_TEXT_FG ? 254 : d[i] == PAL_TEXT_BG ? 253 : 0;
+        tline(7, buf, q);
+        if (tvd[0] && tvd[1])
+            text_n = TEXT_LINES;
         }
+#endif
+        text_colors(PAL_TEXT_FG, PAL_TEXT_BG);
     }
 #endif
     if (flip) {

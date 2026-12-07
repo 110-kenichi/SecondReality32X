@@ -51,9 +51,17 @@ static const u8 *find_glyph(char c)
 }
 
 /* 32-bit writes: a cell row is 12 pixels = 3 longs */
+static u32 text_fg = PAL_TEXT_FG, text_bg = PAL_TEXT_BG;
+
+void text_colors(u32 fg, u32 bg)
+{
+    text_fg = fg;
+    text_bg = bg;
+}
+
 void text_draw(int x, int y, const char *s)
 {
-    const u32 fg = PAL_TEXT_FG, bg = PAL_TEXT_BG;
+    const u32 fg = text_fg, bg = text_bg;
     for (; *s; s++, x += TEXT_CW) {
         if (x + TEXT_CW > IMG_W)
             break;

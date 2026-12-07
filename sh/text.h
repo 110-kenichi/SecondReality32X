@@ -12,6 +12,8 @@
 #define TEXT_CW 12
 #define TEXT_CH 18
 void text_draw(int x, int y, const char *s);
+/* colours text_draw uses (default PAL_TEXT_FG / PAL_TEXT_BG) */
+void text_colors(u32 fg, u32 bg);
 char *text_udec(char *p, u32 v, int width);   /* zero padded if width > 0 */
 char *text_str(char *p, const char *s);
 
