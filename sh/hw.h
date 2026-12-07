@@ -56,6 +56,11 @@ static inline void cache_purge(void)
 
 #define MARS_VDP_DISPMODE  MARS_REG16(0x100)
 #define MARS_VDP_FBCTL     MARS_REG16(0x10A)
+/* dot shift (32X VDP register 0x4102, bit 0 SFT; ares md/m32x/vdp.cpp:43
+ * reads byte address * 2 + x + dotshift): 1 shows each line from the
+ * byte after its line table address. Latched each line, not swapped with
+ * the buffers: write it right after a flip. */
+#define MARS_VDP_SHIFT     MARS_REG16(0x102)
 /* 32X VDP auto fill (ares md/m32x/vdp.cpp M32X::VDP::fill and io-internal.cpp,
  * register addresses as d32xr 32x.h:67-69, FEN = FBCTL bit 1 as 32x.h:92):
  *   FILLEN = words - 1 (8 bits: up to 256 words), FILADR = word address,

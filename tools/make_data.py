@@ -514,6 +514,57 @@ def cred_font(name, src):
     return out, 0, None
 
 
+def obk_data(src, size):
+    """The data of an OMF object file (TECHNO/_CIRCLE.OBK, made by
+    INCBIN): its LEDATA records (0xA0: segment, offset, bytes) in place.
+    Checked 2026-12-07: the same bytes as the C++ version's
+    Parts/TECHNO/KOE_Data.cpp circle / circle2."""
+    o = open(os.path.join(ROOT, src), 'rb').read()
+    out = bytearray(size)
+    i = 0
+    while i < len(o):
+        t = o[i]
+        n = struct.unpack('<H', o[i + 1:i + 3])[0]
+        body = o[i + 3:i + 3 + n - 1]          # (without the checksum)
+        if t == 0xA0:
+            off = struct.unpack('<H', body[1:3])[0]
+            out[off:off + len(body) - 3] = body[3:]
+        i += 3 + n
+    return out
+
+
+def techno_c3(name, src):
+    """TECHNO's _circle (KOEA.ASM / KOEB.ASM init_interference, bltline
+    0103h: planes 0..2, 40 bytes each a row, 200 rows; MSB = left pixel):
+    the colour 0..7 of each pixel, 320x200 bytes (the part mirrors it into
+    the 640x400 page: x >= 320 -> 639 - x, y >= 200 -> 399 - y)."""
+    d = obk_data(src, 24000)
+    out = bytearray()
+    for y in range(200):
+        for x in range(320):
+            v = 0
+            for p in range(3):
+                if d[y * 120 + p * 40 + (x >> 3)] & (0x80 >> (x & 7)):
+                    v |= 1 << p
+            out.append(v)
+    print(f'{name}: 320x200 colours 0..7')
+    return bytes(out), 0, None
+
+
+def techno_ov(name, src):
+    """TECHNO's _circle2 (KOEA.ASM init_interference, bltline 0401h): the
+    page row as the overlay reads it, 640 bits (80 bytes, MSB first):
+    bits 0..319 the row, 320..639 the row mirrored (bltlinerev, flip8)."""
+    d = obk_data(src, 8000)
+    out = bytearray()
+    for y in range(200):
+        row = d[y * 40:y * 40 + 40]
+        rev = bytes(int(f'{b:08b}'[::-1], 2) for b in row[::-1])
+        out += row + rev
+    print(f'{name}: 200 rows of 640 bits')
+    return bytes(out), 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
@@ -609,6 +660,13 @@ entries = [
     # CREDITS/FONA.INC (the same values as the C++ credits_font)
     raw_file('crpics', 'assets/credits/credits_pics.bin', 21 * 16784),
     cred_font('crfont', 'assets/credits/FONA.INC'),
+    # 45..48 sh/part_techno.c: reference/SecondReality/TECHNO (KOE.C +
+    # KOEA.ASM + KOEB.ASM = TECHNO.EXE, MAKEFILE). TROLL.UP is the same
+    # bytes as the C++ version's Blob_Data.cpp troll.up (checked 2026-12-07).
+    techno_c3('techc3', 'assets/techno/_CIRCLE.OBK'),
+    techno_ov('techov', 'assets/techno/_CIRCLE2.OBK'),
+    inc_words('techsin', 'assets/techno/SIN1024.INC', 1024),
+    convert_picture_400('troll', 'assets/techno/TROLL.UP'),
 ]
 
 head = 8 + 12 * len(entries)

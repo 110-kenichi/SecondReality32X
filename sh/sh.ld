@@ -56,6 +56,14 @@ SECTIONS {
 		*(.rodata .rodata.*)
 		*(.gcc_except_table .gcc_except_table.*)
 
+		/* TECHNO's inner loops: copied into part_work when the part
+		 * starts and run there (SDRAM is full, sh/part_techno.c) */
+		. = ALIGN(0x10);
+		__techno_hot_start = .;
+		*(.techno_hot)
+		__techno_hot_end = .;
+		. = ALIGN(0x4);
+
 		. = ALIGN(0x10);
 		__INIT_SECTION__ = . ;
 		*(.init)

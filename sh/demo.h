@@ -85,5 +85,8 @@ void endscrl_init(void);
 int endscrl_frame(u32 steps70);
 void cred_init(void);
 int cred_frame(u32 steps70);
+void techno_init(void);
+int techno_frame(u32 steps70);
+void techno_slave(u32 kind, u32 a, const void *b, u32 seq);   /* slave SH2 job */
 
 #endif

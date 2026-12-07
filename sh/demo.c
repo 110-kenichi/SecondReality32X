@@ -25,6 +25,7 @@ static const part_def parts[PART_COUNT] = {
     [PART_JPLOGO]  = { "JPLOGO",  jplogo_init,  jplogo_frame },
     [PART_BEGLOGO] = { "BEGLOGO", beglogo_init, beglogo_frame },
     [PART_TUNNELI]  = { "TUNNELI",  tunneli_init,  tunneli_frame },
+    [PART_TECHNO]   = { "TECHNO",   techno_init,   techno_frame },
     [PART_MNTSCRL]  = { "MNTSCRL",  mntscrl_init,  mntscrl_frame },
     [PART_MINVBALL] = { "MINVBALL", minvball_init, minvball_frame },
     [PART_RAYSCRL]  = { "RAYSCRL",  rayscrl_init,  rayscrl_frame },
