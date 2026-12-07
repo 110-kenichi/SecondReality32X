@@ -203,7 +203,13 @@ int panic_frame(u32 steps70)
         }
         return 0;
     }
-    /* C++ main.cpp:205-217 (reached or passed: each VBlank is looked at) */
+    /* C++ main.cpp:205-217. musplus >= 0 is a window (order 42 rows
+     * 0..31 after the 0xFE at 41): when PANIC ends after it, the wait
+     * would run on to the next 0xFE (46). So, as the A1200 port
+     * (src/m2/main.c:1696-1702, reached or passed, AGENTS.md): also on
+     * once the music is at or past 42:00, where that window starts. */
+    if (demo_mus_reached(42, 0))
+        return 1;
     int a = demo_musplus();
     if (gate == 0) {
         if (a < 0)
