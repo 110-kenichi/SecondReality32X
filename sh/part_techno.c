@@ -600,7 +600,7 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
 
 #ifdef TECHNO_DIAG
 static u16 td_w, td_rest, td_p, td_p1, td_fill;
-static u32 td_frames;
+static u32 td_frames, td_k;
 #endif
 static void run_units(u32 a)
 {
@@ -621,6 +621,7 @@ static void run_units(u32 a)
 #ifdef TECHNO_DIAG
     td_w = (u16)(frt_read() - tw0);     /* wait for the slave + its rest */
     td_rest = TDIAG(0, 2) - m2;
+    td_k = w < n ? SPLIT_NUM(SPLIT_CT(split_from)) : n;   /* master's units */
 #endif
 }
 
@@ -734,11 +735,12 @@ static void tline(int row, char *buf, char *q)
     text_draw(4, TEXT_Y + row * TEXT_CH, buf);
 }
 #ifdef TECHNO_DIAG
-#define TEXT_LINES 9
+#define TEXT_LINES 10
 /* the interference (dk 1): koed[0] calls (VBlanks it ran), koed[1] calls with
  * 2 or more steps, koed[2] most steps in one call, koed[3] frames drawn,
  * koed[4] largest A */
-static u32 koed[5];
+static u32 koed[9];             /* 5..8: at the largest A: master units,
+                                 * wait, slave job, slave mixer */
 static u32 tv = 1, tvd[2];     /* lines 3..8: version, drawn in buffer */
 /* the bars frame with the largest A: its parts; the wipe's largest A with
  * the full fill (lf) and without (ln) */
@@ -1019,8 +1021,13 @@ static void present(void)
         td_fill = 0;
         if (dk == DK_KOE) {
             koed[3]++;
-            if (t_draw > koed[4])
+            if (t_draw > koed[4]) {
                 koed[4] = t_draw;
+                koed[5] = td_k;
+                koed[6] = td_w;
+                koed[7] = TDIAG(1, 3);
+                koed[8] = TDIAG(1, 4);
+            }
         }
 #endif
         /* longs only, in the part's free colours 254 / 253, each line
@@ -1087,6 +1094,12 @@ static void present(void)
         q = text_str(q, "KA"); q = text_udec(q, koed[4], 1);
         q = text_str(q, " BT"); q = text_udec(q, bx[20], 1);
         tline(8, buf, q);
+        q = buf;
+        q = text_str(q, "KK"); q = text_udec(q, koed[5], 1);
+        q = text_str(q, " KW"); q = text_udec(q, koed[6], 1);
+        q = text_str(q, " KJ"); q = text_udec(q, koed[7], 1);
+        q = text_str(q, " KM"); q = text_udec(q, koed[8], 1);
+        tline(9, buf, q);
         if (tvd[0] && tvd[1])
             text_n = TEXT_LINES;
         }
