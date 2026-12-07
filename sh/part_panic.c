@@ -208,13 +208,22 @@ int panic_frame(u32 steps70)
      * would run on to the next 0xFE (46). So, as the A1200 port
      * (src/m2/main.c:1696-1702, reached or passed, AGENTS.md): also on
      * once the music is at or past 42:00, where that window starts. */
-    if (demo_mus_reached(42, 0))
-        return 1;
-    int a = demo_musplus();
-    if (gate == 0) {
-        if (a < 0)
-            gate = 1;
+    int a = demo_musplus(), go;
+    if (gate == 0 && a < 0)
+        gate = 1;
+    go = demo_mus_reached(42, 0) || (gate == 1 && a >= 0);
+    if (!go)
         return 0;
+    /* the line tables point at the black line and the spare line: the
+     * next part (MNTSCRL) draws with the usual layout and does not set
+     * it, so its picture stayed black (2026-12-07 hardware). Both
+     * buffers: black image, border 0, the usual line table (as ALKU's
+     * end, sh/part_alku.c:672-678). */
+    for (int k = 0; k < 2; k++) {
+        video_fill(0);
+        video_set_border(0);
+        video_std_lines();
+        video_flip();
     }
-    return a >= 0;
+    return 1;
 }
