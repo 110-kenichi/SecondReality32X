@@ -146,7 +146,7 @@
  * 3 slave: whole job; 4 slave: of it the mixer. Written through the
  * cache-through address (both CPUs). */
 #include "mixer.h"
-static u32 tdiag[2][5];
+static u32 tdiag[2][8];   /* + 5 edge starts, 6 edge steps (in 0), 7 edge-rows */
 #define TDIAG(c, k) (*(volatile u32 *)CACHE_THROUGH(&tdiag[c][k]))
 #endif
 
@@ -480,6 +480,9 @@ static HOT void doit_unit(u32 ua)
 #endif
     for (const u16 *l = j->ul + j->uo[u], *le = j->ul + j->uo[u + 1]; l < le; l++) {
         const edge *e = E + *l;
+#ifdef TECHNO_DIAG
+        u16 te0 = frt_read();
+#endif
         s32 y1 = e->y1, y2 = e->y2;
         s32 x = e->x1, b, k0 = r0 - y1;
         if (k0 <= 0) {
@@ -500,6 +503,11 @@ static HOT void doit_unit(u32 ua)
             xmin = x;
         if (x > xmax)
             xmax = x;
+#ifdef TECHNO_DIAG
+        u16 te1 = frt_read();
+        TDIAG(cpu, 5) += (u16)(te1 - te0);
+        TDIAG(cpu, 7) += (u32)nr;
+#endif
         for (;;) {
             *p ^= bit;
             if (--nr <= 0)
@@ -517,6 +525,9 @@ static HOT void doit_unit(u32 ua)
             xmin = x;
         if (x > xmax)
             xmax = x;
+#ifdef TECHNO_DIAG
+        TDIAG(cpu, 6) += (u16)(frt_read() - te1);
+#endif
     }
 #ifdef TECHNO_DIAG
     u16 td1 = frt_read();
@@ -614,14 +625,14 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
 }
 
 #ifdef TECHNO_DIAG
-static u16 td_w, td_rest, td_p, td_fill;
+static u16 td_w, td_rest, td_p, td_fill, td_qmax;
 #endif
 static void run_units(u32 a)
 {
     void (*fn)(u32) = a == 1 ? koe_unit_p : doit_unit_p;
 #ifdef TECHNO_DIAG
     for (int c = 0; c < 2; c++)
-        for (int k = 0; k < 5; k++)
+        for (int k = 0; k < 8; k++)
             TDIAG(c, k) = 0;
 #endif
     u32 n = a == 1 ? UNITS : DUNITS;
@@ -744,10 +755,10 @@ static void fb_fill(u32 off, u32 n, u8 c)
 #define TEXT_Y  206                     /* 320-byte lines after BLACK324 */
 static u16 t_draw, t_max, n_over, t_flip;
 #ifdef TECHNO_DIAG
-#define TEXT_LINES 5
+#define TEXT_LINES 7
 /* the bars frame with the largest A: its parts; the wipe's largest A with
  * the full fill (lf) and without (ln) */
-static u32 bx[11];
+static u32 bx[19];
 static u16 lf, ln;
 #else
 #define TEXT_LINES 2
@@ -918,6 +929,12 @@ static void doit_render(void)
     for (int i = 0; i < n; i++)
         for (int u = DUNIT_OF(e[i].y1); u <= DUNIT_OF(e[i].y2 - 1); u++)
             uo[u + 1]++;
+#ifdef TECHNO_DIAG
+    td_qmax = 0;
+    for (int u = 1; u <= DUNITS; u++)
+        if (uo[u] > td_qmax)
+            td_qmax = uo[u];
+#endif
     for (int u = 0; u < DUNITS; u++)
         uo[u + 1] = (u16)(uo[u + 1] + uo[u]);
     {
@@ -999,6 +1016,12 @@ static void present(void)
             bx[4] = td_rest; bx[5] = TDIAG(0, 0); bx[6] = TDIAG(0, 1);
             bx[7] = TDIAG(1, 0); bx[8] = TDIAG(1, 1); bx[9] = TDIAG(1, 3);
             bx[10] = TDIAG(1, 4);
+            bx[11] = doit_unit_p != doit_unit;  /* 1: runs from SDRAM, 0: ROM */
+            bx[12] = td_qmax;                   /* edges in a unit: max */
+            bx[13] = dj.uo[DUNITS];             /* edges in all units */
+            bx[14] = TDIAG(0, 5); bx[15] = TDIAG(0, 6);
+            bx[16] = TDIAG(1, 5); bx[17] = TDIAG(1, 6);
+            bx[18] = TDIAG(0, 7) + TDIAG(1, 7);  /* edge-rows (toggles) */
         }
         if (dk == DK_PLAIN) {
             if (td_fill) { if (t_draw > lf) lf = t_draw; }
@@ -1042,6 +1065,18 @@ static void present(void)
         q = text_str(q, " L"); q = text_udec(q, lf, 1);
         q = text_str(q, " N"); q = text_udec(q, ln, 1);
         text_draw(4, TEXT_Y + 4 * TEXT_CH, buf);
+        q = buf;
+        q = text_str(q, "C"); q = text_udec(q, bx[11], 1);
+        q = text_str(q, " Q"); q = text_udec(q, bx[12], 1);
+        q = text_str(q, " S"); q = text_udec(q, bx[13], 1);
+        q = text_str(q, " T"); q = text_udec(q, bx[18], 1);
+        text_draw(4, TEXT_Y + 5 * TEXT_CH, buf);
+        q = buf;
+        q = text_str(q, "Y"); q = text_udec(q, bx[14], 1);
+        q = text_str(q, " Z"); q = text_udec(q, bx[15], 1);
+        q = text_str(q, " V"); q = text_udec(q, bx[16], 1);
+        q = text_str(q, " G"); q = text_udec(q, bx[17], 1);
+        text_draw(4, TEXT_Y + 6 * TEXT_CH, buf);
 #endif
         /* the text's colours 1 / 2 -> 254 / 253 (the part uses 0..15) */
         for (int y = TEXT_Y; y < TEXT_Y + TEXT_LINES * TEXT_CH; y++) {
