@@ -111,6 +111,9 @@ typedef struct {
     s16 dmin[2][200], dmax[2][200];     /* changed x range: this / last */
     const u8 *rowsrc[200];      /* the page's floor rows: FC rows or 0 */
     const u8 *bg[200];          /* bgpic: the same */
+#ifdef GLENZ_CMP
+    const u8 *bgrom[200];       /* bgpic rows in FC.UH (ROM), as before */
+#endif
     face_t faces[24];
     u8 rolcol[256], rolused[256];       /* VEC.ASM:396-397 */
     u8 nep[200];                /* first edge starting on a row */
@@ -250,6 +253,9 @@ static void main_start(void)    /* MAIN.C:354-379 */
     for (int y = 0; y < 200; y++) {     /* :382 bgpic = vram */
         const u32 *s = (const u32 *)W->rowsrc[y];
         W->bg[y] = 0;
+#ifdef GLENZ_CMP
+        W->bgrom[y] = (const u8 *)s;
+#endif
         if (s && y >= 126) {            /* (none above: floor_draw) */
             u32 *b = (u32 *)W->bgrow[y - 126];
             for (int i = 0; i < 80; i++) b[i] = s[i];
@@ -344,6 +350,9 @@ static void main_step(void)     /* one pass of MAIN.C:418-583 */
             y = 150 + (frame - 765) * 2;            /* rows y, y + 1 */
             for (int k = y; k < y + 2; k++) {
                 W->bg[k] = 0;
+#ifdef GLENZ_CMP
+                W->bgrom[k] = 0;
+#endif
                 u32 *d = (u32 *)(VRAM + k * 320);
                 for (int i = 0; i < 80; i++) d[i] = 0;
                 W->dmin[dcur][k] = 0; W->dmax[dcur][k] = 319;
@@ -591,7 +600,7 @@ static void add_faces(void)
  * change (y * 320 + x, x clipped to 1..319, colour) in the list. The
  * original's "same x" merge compares x with the last colour word
  * (:263-269 cx = colour), so it never merges: kept so. */
-static RAMCODE void pass2(void)
+static inline __attribute__((always_inline)) void pass2_b(void)
 {
     u32 *o = PAGE(cur);
     int nlc = 0;
@@ -636,7 +645,8 @@ static u16 prof_t[4];
 static u32 fill_n, copy_n;
 #endif
 static int frow;                /* row of the fill position */
-static RAMCODE void fill(u32 from, u32 to, u8 col)
+static const u8 *const *bgt;   /* bgpic rows: W->bg (GLENZ_CMP: or W->bgrom) */
+static inline __attribute__((always_inline)) void fill(u32 from, u32 to, u8 col)
 {
     while (from < to) {
         while (from >= (u32)(frow + 1) * 320)
@@ -644,7 +654,7 @@ static RAMCODE void fill(u32 from, u32 to, u8 col)
         u32 x0 = from - frow * 320, x1 = to - frow * 320;
         if (x1 > 320) x1 = 320;
         u8 *d = VRAM + frow * 320;
-        const u8 *s = W->bg[frow];
+        const u8 *s = bgt[frow];
 #ifdef PART_PROF
         fill_n += x1 - x0;
 #endif
@@ -658,7 +668,7 @@ static RAMCODE void fill(u32 from, u32 to, u8 col)
     }
 }
 
-static RAMCODE void pass3(void)
+static inline __attribute__((always_inline)) void pass3_b(void)
 {
     const u32 *n = PAGE(cur), *o = PAGE(cur ^ 1);
     u32 ce = *n++, de = *o++, di = 0;
@@ -683,7 +693,7 @@ static RAMCODE void pass3(void)
 }
 
 /* the rows changed this frame or the last: page -> back buffer */
-static RAMCODE void copy_changed(void)
+static inline __attribute__((always_inline)) void copy_changed_b(void)
 {
     s16 *mn = W->dmin[dcur], *mx = W->dmax[dcur];
     s16 *pn = W->dmin[dcur ^ 1], *px = W->dmax[dcur ^ 1];
@@ -708,8 +718,23 @@ static RAMCODE void copy_changed(void)
     }
 }
 
+static RAMCODE __attribute__((noinline)) void pass2(void) { pass2_b(); }
+static RAMCODE __attribute__((noinline)) void pass3(void) { pass3_b(); }
+static RAMCODE __attribute__((noinline)) void copy_changed(void) { copy_changed_b(); }
+#ifdef GLENZ_CMP
+/* measurement build: the same code in ROM (as before 10e91c9) */
+static void __attribute__((noinline)) pass2_rom(void) { pass2_b(); }
+static void __attribute__((noinline)) pass3_rom(void) { pass3_b(); }
+static void __attribute__((noinline)) copy_rom(void) { copy_changed_b(); }
+/* 3 ways by turns, 8 frames each: 0 bgpic read from FC.UH in ROM, code
+ * in SDRAM; 1 bgpic rows in SDRAM, code in SDRAM (the normal build);
+ * 2 bgpic rows in SDRAM, code in ROM. Sums per way since the start or
+ * since the second object came (frame 800) */
+static u32 cmp_n, cmp_two, cmp_cnt[3], cmp_a[3], cmp_b[3], cmp_f[3], cmp_c[3], cmp_k[3];
+#endif
 static void render(void)        /* MAIN.C:586-638 */
 {
+    bgt = W->bg;
 #ifdef PART_PROF
     u16 q00 = frt_read();
     fill_n = copy_n = 0;
@@ -732,12 +757,35 @@ static void render(void)        /* MAIN.C:586-638 */
 #ifdef PART_PROF
     u16 q0 = frt_read();
     prof_t[0] = (u16)(q0 - q00);
+#ifdef GLENZ_CMP
+    u32 v = (cmp_n++ >> 3) % 3;
+    if (v == 0)
+        bgt = W->bgrom;
+    if (v == 2) pass2_rom(); else pass2();
+    u16 q1 = frt_read();
+    if (v == 2) pass3_rom(); else pass3();
+    u16 q2 = frt_read();
+    if (v == 2) copy_rom(); else copy_changed();
+    u16 q3 = frt_read();
+    if ((u32)(frame > 800) != cmp_two) {
+        cmp_two = frame > 800;
+        for (int k = 0; k < 3; k++)
+            cmp_cnt[k] = cmp_a[k] = cmp_b[k] = cmp_f[k] = cmp_c[k] = cmp_k[k] = 0;
+    }
+    cmp_cnt[v]++;
+    cmp_a[v] += (u16)(q1 - q0);
+    cmp_b[v] += (u16)(q2 - q1);
+    cmp_f[v] += fill_n;
+    cmp_c[v] += (u16)(q3 - q2);
+    cmp_k[v] += copy_n;
+#else
     pass2();
     u16 q1 = frt_read();
     pass3();
     u16 q2 = frt_read();
     copy_changed();
     u16 q3 = frt_read();
+#endif
     prof_t[1] = (u16)(q1 - q0);
     prof_t[2] = (u16)(q2 - q1);
     prof_t[3] = (u16)(q3 - q2);
@@ -900,6 +948,20 @@ int glenz_frame(u32 steps70)
             q = text_str(q, " F"); q = text_udec(q, fill_n / 100, 3);
             q = text_str(q, " K"); q = text_udec(q, copy_n / 100, 3);
             text_draw(4, 2 + 2 * TEXT_CH, buf);
+#ifdef GLENZ_CMP
+            /* lines 4-6, way 0..2: N frames (/10), A pass2 average,
+             * B pass3 per 100 bytes written, C copy per 1000 bytes */
+            for (int k = 0; k < 3; k++) {
+                u32 n = cmp_cnt[k] ? cmp_cnt[k] : 1;
+                q = buf;
+                q = text_udec(q, (u32)k, 1);
+                q = text_str(q, " N"); q = text_udec(q, cmp_cnt[k] / 10, 3);
+                q = text_str(q, " A"); q = text_udec(q, cmp_a[k] / n, 5);
+                q = text_str(q, " B"); q = text_udec(q, cmp_f[k] ? cmp_b[k] * 100 / cmp_f[k] : 0, 4);
+                q = text_str(q, " C"); q = text_udec(q, cmp_k[k] ? cmp_c[k] * 1000 / cmp_k[k] : 0, 4);
+                text_draw(4, 2 + (3 + k) * TEXT_CH, buf);
+            }
+#endif
 #endif
         }
         present();
