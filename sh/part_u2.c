@@ -370,26 +370,33 @@ static void prof_show(void)
     prof_line(0, "R", prof_r, 7, " V", prof_rv, 2, " F", (u32)currframe, 5);
     prof_line(1, "X", prof_x, 7, " V", prof_xv, 2, " F", prof_xf, 5);
     prof_line(2, "G", visu_prof_geo, 7, " P", visu_prof_fill, 7, 0, 0, 0);
+#ifdef U2_DIAG
+    {   /* 4: U, O, where the fill (F) and the object (G) code runs: S
+         * SDRAM, R ROM (in the 10 lines a CRT shows) */
+        char buf[24], *q = buf;
+        u32 fa = visu_diag_fill_at >> 24 & 0xDF, ga = visu_diag_geo_at >> 24 & 0xDF;
+        q = text_str(q, "U"); q = text_udec(q, visu_prof_units, 2);
+        q = text_str(q, " O"); q = text_udec(q, visu_prof_sobj, 2);
+        q = text_str(q, " F:");
+        q = text_str(q, fa == 0x06 ? "S" : fa == 0x02 ? "R" : "-");
+        q = text_str(q, " G:");
+        q = text_str(q, ga == 0x06 ? "S" : ga == 0x02 ? "R" : "-");
+        text_draw(4, 2 + 3 * TEXT_CH, buf);
+    }
+#else
     prof_line(3, "C", visu_prof_clr, 6, " U", visu_prof_units, 2, " O", visu_prof_sobj, 2);
+#endif
     prof_line(4, "T", visu_prof_xf, 6, " K", visu_prof_redo, 3, " L", visu_prof_words, 5);
     prof_line(5, "G", prof_xg, 7, " P", prof_xp, 7, 0, 0, 0);
     prof_line(6, "T", prof_xt, 6, " O", prof_xo, 2, "/", prof_xn, 2);
 #ifdef U2_DIAG
     /* the X frame, FRT ticks of both SH2s together: 8: A rotate /
      * project, B hidden / light; 9: C clip, D list (and chains); 10: E
-     * fill but writes, F writes; 11: where the fill (F) and the object
-     * (G) code runs */
+     * fill but writes, F writes */
     {
         prof_line(7, "A", prof_xd[0], 7, " B", prof_xd[1], 7, 0, 0, 0);
         prof_line(8, "C", prof_xd[2], 7, " D", prof_xd[3], 7, 0, 0, 0);
         prof_line(9, "E", prof_xd[4], 7, " F", prof_xd[5], 7, 0, 0, 0);
-        char buf[24], *q = buf;
-        u32 fa = visu_diag_fill_at >> 24 & 0xDF, ga = visu_diag_geo_at >> 24 & 0xDF;
-        q = text_str(q, "F:");
-        q = text_str(q, fa == 0x06 ? "SDRAM" : fa == 0x02 ? "ROM" : "-");
-        q = text_str(q, " G:");
-        q = text_str(q, ga == 0x06 ? "SDRAM" : ga == 0x02 ? "ROM" : "-");
-        text_draw(4, 2 + 10 * TEXT_CH, buf);
         visu_diag_recs = visu_diag_rows = visu_diag_area = visu_diag_garea = 0;
     }
 #endif
