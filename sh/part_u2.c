@@ -77,21 +77,27 @@ typedef struct {
     u8 fpal[768];                       /* U2E.C fpal */
     v_object camobject;
     v_rmatrix cam;
-    v_object obj[MAXOBJ];
-    v_rmatrix rm[MAXOBJ][2];
-    s_co co[MAXOBJ];
-    int order[MAXOBJ];
-    v_object *dobj[MAXOBJ];             /* order's objects for visu_frame */
-    u32 visu[];                         /* visu_init: the rest */
+    /* nobj each, after the struct (objs_alloc); then visu's work area
+     * up to its code at the end of part_work (VISU_OVL_BYTES, sh/visu.h):
+     * U2A's 6 objects leave room for both SH2s' lists */
+    v_object *obj;
+    v_rmatrix (*rm)[2];
+    s_co *co;
+    int *order;
+    v_object **dobj;                    /* order's objects for visu_frame */
 } u2_work;
 
-#define VISU_BYTES (PART_WORK_BYTES - sizeof(u2_work))
-_Static_assert(PART_WORK_BYTES - sizeof(u2_work) >= VISU_WORK_MIN, "part_work");
+#define OBJ_BYTES  (sizeof(v_object) + 2 * sizeof(v_rmatrix) + sizeof(s_co) +                     sizeof(int) + sizeof(v_object *))
+#define VISU_ROOM(n) (PART_WORK_BYTES - VISU_OVL_BYTES - sizeof(u2_work) - (n) * OBJ_BYTES)
+/* U2A (6 objects): both SH2s in visu's area; U2E (MAXOBJ at most): the
+ * master's, the slave's in bg */
+_Static_assert(VISU_ROOM(6) >= VISU_WORK_MIN, "part_work: U2A");
+_Static_assert(VISU_ROOM(MAXOBJ) >= 1024 + VISU_CTX_BYTES + 8192, "part_work: U2E");
 
 #define W ((u2_work *)part_work)
 
 static const u8 *blob, *scene0, *stream0, *sp;
-static int conum, ordernum, city, xit, fov, u2e;
+static int conum, nobj, ordernum, city, xit, fov, u2e;
 static struct { int frames, ready; } cl[4];
 static int clr, clw, deadlock, coppercnt, syncframe, currframe, copperdelay;
 static int repeat, avgrepeat, firstframe;
@@ -125,13 +131,13 @@ static void scene_load(void)
     city = scene0[15] == 'C' ? 1 : scene0[15] == 'R' ? 2 : 0;
     const s16 *ip = (const s16 *)(scene0 + be32(scene0 + 4));
     int d = conum = *ip++;
-    for (int a = 0; a < MAXOBJ; a++) {
+    for (int a = 0; a < nobj; a++) {
         W->co[a].o = 0;
         W->co[a].index = 0;
         W->co[a].on = 0;
         W->co[a].dist = 0;
     }
-    for (int f = -1, c = 1; c < d && c < MAXOBJ; c++) {
+    for (int f = -1, c = 1; c < d && c < nobj; c++) {
         int e = *ip++;
         v_object *o = &W->obj[c];
         if (e > f) {
@@ -211,7 +217,7 @@ static void parse_frame(void)
             a = *sp++;
         }
         onum = (onum & 0xff0) | (a & 0xf);
-        if (onum < MAXOBJ)              /* (the original's co[] has 256) */
+        if (onum < nobj)                /* (the original's co[] has 256) */
             switch (a & 0xc0) {
             case 0x80: W->co[onum].on = 1; break;
             case 0x40: W->co[onum].on = 0; break;
@@ -470,14 +476,32 @@ static void loop_start(void)
     deadlock = 0;
 }
 
+/* the object arrays for the scene's objects (U2A.C:147 conum, at most
+ * MAXOBJ) after the struct; returns the rest's start */
+static u8 *objs_alloc(void)
+{
+    const u8 *s = file(0);
+    int n = *(const s16 *)(s + be32(s + 4));
+    nobj = n < MAXOBJ ? n : MAXOBJ;
+    u8 *p = (u8 *)(W + 1);
+    W->obj = (v_object *)p;        p += nobj * sizeof(v_object);
+    W->rm = (v_rmatrix (*)[2])p;   p += nobj * 2 * sizeof(v_rmatrix);
+    W->co = (s_co *)p;             p += nobj * sizeof(s_co);
+    W->order = (int *)p;           p += nobj * sizeof(int);
+    W->dobj = (v_object **)p;      p += nobj * sizeof(v_object *);
+    return (u8 *)(((u32)p + 3) & ~3u);
+}
+
 static void common_init(int e)
 {
     u2e = e;
     blob = demo_data(e ? DATA_U2E : DATA_U2A, 0);
+    u8 *v = objs_alloc();
+    u32 vb = (u32)((u8 *)part_work + PART_WORK_BYTES - VISU_OVL_BYTES - v);
     if (e)                              /* U2E: bg is not used */
-        visu_init(W->visu, VISU_BYTES, W->bg, sizeof W->bg);
+        visu_init(v, vb, W->bg, sizeof W->bg);
     else
-        visu_init(W->visu, VISU_BYTES, 0, 0);
+        visu_init(v, vb, 0, 0);
     visu_fb = IMG_LINE(0);
     scene_load();
     resetscene();

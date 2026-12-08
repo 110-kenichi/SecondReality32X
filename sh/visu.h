@@ -82,17 +82,19 @@ void visu_cameraangle(u16 a);
 /* AVIDM1.ASM m1o_init / m11_init (the projection values; no mode set),
  * and the library's static state as an EXE starts with it (ADATA.ASM,
  * ADRAW.ASM poly1 / poly2, ADRAWCLP.ASM clipvisfl, AVIDFILL.ASM) */
-/* work: afilldiv, the fill code, then each SH2's state, buffers and
- * polygon list (sh/visu.c vctx); with work2 the slave's are there, else
- * the two share the rest of work */
+/* work: afilldiv, then each SH2's state, buffers and polygon list
+ * (sh/visu.c vctx); with work2 the slave's are there, else the two share
+ * the rest of work. Also copies the object and fill code to the last
+ * VISU_OVL_BYTES of part_work (sh/sh.ld .u2_ovl): work must end before. */
 void visu_init(void *work, u32 bytes, void *work2, u32 bytes2);
 /* one SH2's state and buffers (without the list) */
 #define VISU_CTX_BYTES (512 + 2048 + VISU_MAXV * 16 + VISU_MAXN * 8 + \
                         VISU_MAXV * 8 + (2 * 104 + 16) * 2)
-/* the least work area visu_init takes (4-byte aligned): afilldiv, the
- * fill code (sh/visu.c, about 4 KB) and both SH2s' parts with 8 KB of
- * list each */
-#define VISU_WORK_MIN  (1024 + 4096 + 2 * (VISU_CTX_BYTES + 8192))
+/* the end of part_work the code runs from (the same value as sh/sh.ld) */
+#define VISU_OVL_BYTES 0x3800
+/* the least work area visu_init takes (4-byte aligned): afilldiv and
+ * both SH2s' parts with 8 KB of list each */
+#define VISU_WORK_MIN  (1024 + 2 * (VISU_CTX_BYTES + 8192))
 
 /* a frame (VISU.C vis_drawobject for each of obj[0..n-1], far to near):
  * both SH2s draw the objects to polygon lists, then fill the lists

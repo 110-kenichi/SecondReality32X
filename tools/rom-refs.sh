@@ -8,7 +8,7 @@
 ELF=${1:-build/sr32x.elf}
 B=/opt/toolchains/mars/sh-elf/bin
 $B/sh-elf-objdump -d "$ELF" |
-    awk '/^0600[0-9a-f]+ <.*>:/ { f = $2 }
+    awk '/^060[0-3][0-9a-f]+ <.*>:/ { f = $2 }
          /^0[0-57-9][0-9a-f]+ <.*>:/ { f = "" }
          /! 2[0-9a-f]{6} </ { if (f != "") print f, $NF }' |
     sort | uniq -c | sort -k2

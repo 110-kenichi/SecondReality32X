@@ -64,14 +64,6 @@ SECTIONS {
 		__techno_hot_end = .;
 		. = ALIGN(0x4);
 
-		/* U2A / U2E's fill units: copied into part_work the same way
-		 * (sh/visu.c) */
-		. = ALIGN(0x10);
-		__u2_hot_start = .;
-		*(.u2_hot)
-		__u2_hot_end = .;
-		. = ALIGN(0x4);
-
 		. = ALIGN(0x10);
 		__INIT_SECTION__ = . ;
 		*(.init)
@@ -115,6 +107,27 @@ SECTIONS {
 	 * 0x0603F0E0, LNS&ZOOM's rotpic at the end of part_work wrote over
 	 * the stack). 4 KB: the builds of 2026-12-07 ran with about 1.5 KB */
 	ASSERT(_end <= 0x0603F000 - 0x1000, "SDRAM: .bss reaches the master stack")
+
+	/* U2A / U2E's object and fill code (sh/visu.c section .u2_hot):
+	 * stored in ROM after .data, linked to run at the end of part_work
+	 * (sh/work.c), where visu_init copies it (SDRAM has no room for it
+	 * to stay; ROM code is slow, 2026-12-08 hardware p18diag: the object
+	 * code from ROM took 4.7x ares' time on the clip). The part's own
+	 * area ends before it (VISU_OVL_BYTES, sh/visu.h). */
+	VISU_OVL_BYTES = 0x3800;
+	/* its VMA is inside .bss (part_work): Makefile links with
+	 * --no-check-sections; the ASSERTs below check the placement */
+	.u2_ovl (_part_work + 128 * 1024 - VISU_OVL_BYTES) : AT(LOADADDR(.data) + SIZEOF(.data))
+	{
+		__u2_ovl_start = .;
+		*(.u2_hot)
+		. = ALIGN(0x4);
+		__u2_ovl_end = .;
+	}
+	__u2_ovl_load = ADDR(.text) - LOADADDR(.text) + LOADADDR(.u2_ovl);   /* its ROM address */
+	ASSERT(SIZEOF(.u2_ovl) <= VISU_OVL_BYTES, "U2 overlay over VISU_OVL_BYTES")
+	ASSERT(ADDR(.u2_ovl) >= ADDR(.bss) && ADDR(.u2_ovl) + VISU_OVL_BYTES <= _end, "U2 overlay outside part_work")
+	ASSERT(LOADADDR(.u2_ovl) >= LOADADDR(.data) + SIZEOF(.data), "U2 overlay LMA")
 
 	.eh_frame 0 (NOLOAD) :
 	{

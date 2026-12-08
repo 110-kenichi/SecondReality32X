@@ -25,7 +25,8 @@ MDLDFLAGS = -T md/md.ld -nostdlib -Wl,--no-warn-rwx-segments
 
 SHCFLAGS  = -m2 -mb -O2 -Icommon -fomit-frame-pointer -Wall -Wextra -std=c99 -ffreestanding -MMD -MP $(DEFS)
 SHASFLAGS = --small -I$(B)
-SHLDFLAGS = -T sh/sh.ld -nostdlib -Wl,--no-warn-rwx-segments
+# --no-check-sections: sh/sh.ld .u2_ovl runs inside part_work (.bss)
+SHLDFLAGS = -T sh/sh.ld -nostdlib -Wl,--no-warn-rwx-segments -Wl,--no-check-sections
 SHLIBS    = -lgcc
 
 # 68000: start.o first (security code at ROM 0x3F0 via .text.keepboot)

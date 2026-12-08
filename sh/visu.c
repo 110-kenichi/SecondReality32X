@@ -77,6 +77,22 @@ typedef struct {
 } vctx;
 static vctx *ctx[2];
 
+/* The object and fill code (section .u2_hot) runs from the end of
+ * part_work: sh/sh.ld links it there (.u2_ovl) and stores it in ROM,
+ * visu_init copies it. HOTF: may be inlined, HOT: a function of its own. */
+#if defined(__sh__) || defined(__SH2__)
+#define HOTF __attribute__((section(".u2_hot")))
+#define HOT  __attribute__((section(".u2_hot"), noinline, used))
+extern u32 _u2_ovl_start[], _u2_ovl_end[], _u2_ovl_load[];
+/* 32 / 32 by the SH7604 division unit (sh/hw.h hw_div): the same
+ * quotient as C's / (toward zero), not libgcc's __sdivsi3 */
+#define VDIV(n, d)  hw_div((s32)(n), (s32)(d))
+#else
+#define HOTF
+#define HOT  __attribute__((noinline))
+#define VDIV(n, d)  ((s32)(n) / (s32)(d))
+#endif
+
 /* SH7604 division unit, 64 / 32 signed (DVSR, DVDNTH, DVDNTL: writing
  * DVDNTL starts it, DVDNTL is the quotient). The master's interrupts do
  * not use the unit. */
@@ -133,7 +149,7 @@ static void calc_nrotate(int count, v_nlist *dest, const v_nlist *src, const v_r
 static u16 calc_project(int count, v_pvlist *dest, const v_vlist *src);
 static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f);
 
-static void drawobject(vctx *x, v_object *o)
+static HOTF void drawobject(vctx *x, v_object *o)
 {
     if (!(o->flags & F_VISIBLE))
         return;
@@ -169,7 +185,7 @@ static void drawobject(vctx *x, v_object *o)
 
 /* _calc_rotate (:512-578): the matrix entries' low words (movsx word),
  * 64-bit sums, >> unitshr, + the position; the normal index copied */
-static void calc_rotate(int count, v_vlist *dest, const v_vlist *src, const v_rmatrix *r)
+static HOTF void calc_rotate(int count, v_vlist *dest, const v_vlist *src, const v_rmatrix *r)
 {
     s32 m0 = (s16)r->m[0], m1 = (s16)r->m[1], m2 = (s16)r->m[2];
     s32 m3 = (s16)r->m[3], m4 = (s16)r->m[4], m5 = (s16)r->m[5];
@@ -185,7 +201,7 @@ static void calc_rotate(int count, v_vlist *dest, const v_vlist *src, const v_rm
 
 /* _calc_nrotate (:621-681): 16 x 16 products, a 32-bit sum (add / adc of
  * the halves), shrd bx,cx,14: bits 14..29 */
-static void calc_nrotate(int count, v_nlist *dest, const v_nlist *src, const v_rmatrix *r)
+static HOTF void calc_nrotate(int count, v_nlist *dest, const v_nlist *src, const v_rmatrix *r)
 {
     s32 m0 = (s16)r->m[0], m1 = (s16)r->m[1], m2 = (s16)r->m[2];
     s32 m3 = (s16)r->m[3], m4 = (s16)r->m[4], m5 = (s16)r->m[5];
@@ -232,7 +248,7 @@ void visu_applyrmatrix(v_rmatrix *dest, const v_rmatrix *apply)
  * above clipz[1]: VF_FAR; y = Y muly / z + addy, x = mulx X / z + addx
  * (64-bit products, idiv); flags by 32-bit compares, 16 bits stored.
  * Returns the AND of the flags (0xffff when count is 0). */
-static u16 calc_project(int count, v_pvlist *dest, const v_vlist *src)
+static HOTF u16 calc_project(int count, v_pvlist *dest, const v_vlist *src)
 {
     u16 and_ = 0xffff;
     for (int i = 0; i < count; i++) {
@@ -312,7 +328,7 @@ static const s16 newlight[3] = { 12118, 10603, 3030 };
 
 /* normallight (:46-72): 16-bit products, a 32-bit sum, its high word
  * sar 2*14-7-16, + 128, 0..255 */
-static int normallight(const v_nlist *n)
+static HOTF int normallight(const v_nlist *n)
 {
     u32 s = (u32)((s32)n->x * newlight[0]) + (u32)((s32)n->y * newlight[1]) +
             (u32)((s32)n->z * newlight[2]);
@@ -323,7 +339,7 @@ static int normallight(const v_nlist *n)
 }
 
 /* calclight (:24-44): no shade flag: 1 (the clamp after @@nc) */
-static int calclight(u16 flags, const v_nlist *n)
+static HOTF int calclight(u16 flags, const v_nlist *n)
 {
     int ax;
     u16 sh = flags & F_SHADE32;
@@ -337,7 +353,7 @@ static int calclight(u16 flags, const v_nlist *n)
 }
 
 /* checkculling (:74-95): hidden when the 64-bit dot product >= 0 */
-static int hidden(const v_nlist *n, const v_vlist *v)
+static HOTF int hidden(const v_nlist *n, const v_vlist *v)
 {
     s64 s = (s64)n->x * v->x + (s64)n->y * v->y + (s64)n->z * v->z;
     return s >= 0;
@@ -373,7 +389,7 @@ static inline void clip_head(vctx *x, const u16 *s, u16 *d)
  * coordinate's word (0: X, 1: Y), dir +1 keeps c >= lim (up, left),
  * -1 keeps c <= lim (down, right). NEWCLIPCALC (:36-93) with
  * newclip_grd (:24-34). */
-static void clip_side(vctx *x, const u16 *s, u16 *d, int c, s16 lim, int dir, int grd)
+static HOTF void clip_side(vctx *x, const u16 *s, u16 *d, int c, s16 lim, int dir, int grd)
 {
     int o = c ^ 1;
     int si = 0, bx = 0, di = 0;
@@ -423,7 +439,7 @@ CALC2:;
         s16 bp = (s16)(lim - cx);
         s16 diff = (s16)(axo - dxo);
         s16 den = (s16)(bxc - cx);
-        s16 mult = den ? (s16)((s32)bp * 16384 / den) : 0;
+        s16 mult = den ? (s16)VDIV((s32)bp * 16384, den) : 0;
         s16 res = (s16)((u16)(((s32)diff * mult) >> 14) + (u16)o0);
         if (!((s16)d[8 + 2 * (di - 1) + o] == res && (s16)d[8 + 2 * (di - 1) + c] == lim)) {
             d[8 + 2 * di + o] = (u16)res;
@@ -448,7 +464,7 @@ L0:
 
 /* ZCLIPCLIP (:123-194): the farther vertex (ties: the first one, bp)
  * and the nearer cut at z = clip, projected with z = clip */
-static u16 zclip(const v_vlist *vrot, int bpv, int bxv, s32 clip, s16 *ox, s16 *oy)
+static HOTF u16 zclip(const v_vlist *vrot, int bpv, int bxv, s32 clip, s16 *ox, s16 *oy)
 {
     const v_vlist *f = &vrot[bxv], *n = &vrot[bpv];
     if (!(f->z > n->z)) {
@@ -470,7 +486,7 @@ static u16 zclip(const v_vlist *vrot, int bpv, int bxv, s32 clip, s16 *ox, s16 *
 }
 
 /* clipnear (:244-296) */
-static u16 clipnear(vctx *xc, const u16 *s, u16 *d)
+static HOTF u16 clipnear(vctx *xc, const u16 *s, u16 *d)
 {
     vctx *x = xc;
     const v_vlist *vrot = x->vrot;
@@ -529,7 +545,7 @@ L0:
 }
 
 /* newclip (:484-551): returns the clipped list (poly1 or poly2) */
-static u16 *newclip(vctx *x, u16 *si, u16 *di, u16 dx, u16 flags)
+static HOTF u16 *newclip(vctx *x, u16 *si, u16 *di, u16 dx, u16 flags)
 {
     int grd = (flags & F_GOURAUD) != 0;
     u8 dh = dx >> 8, dl = (u8)dx;
@@ -578,17 +594,10 @@ static u16 *newclip(vctx *x, u16 *si, u16 *di, u16 dx, u16 flags)
  * polygon's start (both sides' first vertex is the top one), so it is
  * kept per polygon here.
  *
- * The unit code is in section .u2_hot (ROM, sh/sh.ld) and copied into the
- * part's work area (visu_init): SDRAM has no room for more RAMCODE. */
+ * The unit code is in section .u2_hot with the object code (HOT, above). */
 
-#if defined(__sh__) || defined(__SH2__)
-#define HOT  __attribute__((section(".u2_hot"), noinline, used))
-extern u8 _u2_hot_start[], _u2_hot_end[];
-#else
-#define HOT  __attribute__((noinline))
-#endif
-/* inside fill_unit: no calls out of the copied code (absolute calls would
- * run the ROM copy) */
+/* inside fill_unit: inlined (one function per unit, as the original's
+ * loops) */
 #define HOTIN  static inline __attribute__((always_inline))
 
 /* list record (u16): n, colour, gouraud, top vertex, top Y, bottom Y,
@@ -1025,7 +1034,7 @@ static void ctx_reset(vctx *x)
 
 /* the drawn object's chains to the list's: after (master), or before
  * (slave: it draws its objects last first) */
-static void object_end(vctx *x, int before)
+static HOTF void object_end(vctx *x, int before)
 {
     u16 *l0 = x->l0;
     for (int u = x->omin; u <= x->omax; u++) {
@@ -1116,7 +1125,7 @@ static void fill_lists(vctx *c0, vctx *c1)
 }
 
 /* draw_polylist's fill call: the clipped polygon P into x's list */
-static void list_add(vctx *x, const u16 *P)
+static HOTF void list_add(vctx *x, const u16 *P)
 {
     int n = P[P_SIDES];
     int grd = (P[P_FLAGS] & F_GOURAUD) != 0;
@@ -1186,9 +1195,9 @@ static void list_add(vctx *x, const u16 *P)
         s32 sl = 0;
         s16 g = 0;
         if (h) {
-            sl = (s32)(((u32)(s16)P[P_X(lo)] - (u32)(s16)P[P_X(up)]) << 16) / (s32)h;
+            sl = VDIV(((u32)(s16)P[P_X(lo)] - (u32)(s16)P[P_X(up)]) << 16, h);
             if (grd)
-                g = (s16)((s16)(P[P_GR(lo)] - P[P_GR(up)]) / h);
+                g = (s16)VDIV((s16)(P[P_GR(lo)] - P[P_GR(up)]), h);
         }
         q[2 * k] = (u16)((u32)sl >> 16);
         q[2 * k + 1] = (u16)sl;
@@ -1199,7 +1208,7 @@ static void list_add(vctx *x, const u16 *P)
 }
 
 /* _draw_polylist (ADRAW.ASM:437-604), v / pv / n: x's vrot, pvv, nrot */
-static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f)
+static HOTF void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f)
 {
     if (!(f & 1))
         return;
@@ -1286,7 +1295,7 @@ static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f)
 static v_object *const *job_obj;
 static u32 job_nobj;
 
-static void geo_unit(vctx *x, u32 u, int before)
+static HOTF void geo_unit(vctx *x, u32 u, int before)
 {
     drawobject(x, job_obj[u]);
 #ifdef U2_DIAG
@@ -1411,17 +1420,14 @@ void visu_init(void *work, u32 bytes, void *work2, u32 bytes2)
     for (int i = 0; i < 512; i++)
         a[i] = fd[i];
     afd = a;
-    u32 *code = (u32 *)(a + 512);
+    u8 *rest = (u8 *)(a + 512);
     unit_p = fill_unit;
-    u8 *rest = (u8 *)code;
 #if defined(__sh__) || defined(__SH2__)
-    {
-        u32 n = (u32)(_u2_hot_end - _u2_hot_start);
-        const u32 *src = (const u32 *)_u2_hot_start;
-        for (u32 i = 0; i < (n + 3) / 4; i++)
-            code[i] = src[i];
-        unit_p = (void (*)(u32, u32))((u8 *)code + ((u8 *)fill_unit - _u2_hot_start));
-        rest = (u8 *)(code + (n + 3) / 4);
+    {                                   /* the code to where it is linked */
+        u32 *d = _u2_ovl_start;
+        const u32 *src = _u2_ovl_load;
+        while (d < _u2_ovl_end)
+            *d++ = *src++;
         cache_purge();
     }
 #endif
