@@ -792,6 +792,9 @@ int glenz_frame(u32 steps70)
             }
         if (clears) {                   /* the zoomer's buffers: clear */
             video_fill(0);
+            /* mode 13h (MAIN.C:303-306): overscan colour 0. BEGLOGO set
+             * the border line to colour 255, which tmppal makes grey */
+            video_set_border(0);
             clears--;
         }
         floor_draw();
