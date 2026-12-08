@@ -328,7 +328,8 @@ static u32 prof_r, prof_rv, prof_x, prof_xv;
 static u32 prof_xg, prof_xp, prof_xc, prof_xf, prof_xt, prof_xo, prof_xn;  /* of the X frame */
 #ifdef U2_DIAG
 extern u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
-static u32 prof_xd[4];
+extern u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at;
+static u32 prof_xd[6];
 #endif
 /* (lines of 20 characters at most: the text is cut at x 320)
  * 1: R this frame, V its VBlanks, F currframe; 2: X the most, V, F its
@@ -360,10 +361,10 @@ static void prof_show(void)
         prof_xo = visu_prof_sobj;
         prof_xn = (u32)ordernum;
 #ifdef U2_DIAG
-        prof_xd[0] = visu_diag_recs;
-        prof_xd[1] = visu_diag_rows;
-        prof_xd[2] = visu_diag_area;
-        prof_xd[3] = visu_diag_garea;
+        for (int i = 0; i < 4; i++)
+            prof_xd[i] = visu_diag_g[i];
+        prof_xd[4] = visu_diag_f[0];
+        prof_xd[5] = visu_diag_f[1];
 #endif
     }
     prof_line(0, "R", prof_r, 7, " V", prof_rv, 2, " F", (u32)currframe, 5);
@@ -374,10 +375,21 @@ static void prof_show(void)
     prof_line(5, "G", prof_xg, 7, " P", prof_xp, 7, 0, 0, 0);
     prof_line(6, "T", prof_xt, 6, " O", prof_xo, 2, "/", prof_xn, 2);
 #ifdef U2_DIAG
-    /* 8, 9: the X frame's records, rows; area, gouraud area (/ 10) */
+    /* the X frame, FRT ticks of both SH2s together: 8: A rotate /
+     * project, B hidden / light; 9: C clip, D list (and chains); 10: E
+     * fill but writes, F writes; 11: where the fill (F) and the object
+     * (G) code runs */
     {
-        prof_line(7, "Q", prof_xd[0], 5, " W", prof_xd[1], 5, 0, 0, 0);
-        prof_line(8, "S", prof_xd[2] / 10, 5, " H", prof_xd[3] / 10, 5, 0, 0, 0);
+        prof_line(7, "A", prof_xd[0], 7, " B", prof_xd[1], 7, 0, 0, 0);
+        prof_line(8, "C", prof_xd[2], 7, " D", prof_xd[3], 7, 0, 0, 0);
+        prof_line(9, "E", prof_xd[4], 7, " F", prof_xd[5], 7, 0, 0, 0);
+        char buf[24], *q = buf;
+        u32 fa = visu_diag_fill_at >> 24 & 0xDF, ga = visu_diag_geo_at >> 24 & 0xDF;
+        q = text_str(q, "F:");
+        q = text_str(q, fa == 0x06 ? "SDRAM" : fa == 0x02 ? "ROM" : "-");
+        q = text_str(q, " G:");
+        q = text_str(q, ga == 0x06 ? "SDRAM" : ga == 0x02 ? "ROM" : "-");
+        text_draw(4, 2 + 10 * TEXT_CH, buf);
         visu_diag_recs = visu_diag_rows = visu_diag_area = visu_diag_garea = 0;
     }
 #endif

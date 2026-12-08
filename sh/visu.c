@@ -72,6 +72,7 @@ typedef struct {
     void *uw;                   /* unit_work: this SH2's fill tables */
     int omin, omax;
     u32 xf, nobj;               /* PART_PROF */
+    u32 g_hl, g_clip, g_add;    /* U2_DIAG: FRT ticks */
     u16 head[UNITS], tail[UNITS], oh[UNITS], ot[UNITS];
 } vctx;
 static vctx *ctx[2];
@@ -624,6 +625,8 @@ typedef struct {
     const u16 *rec[RECS_N];
     cov_row cov[UNIT_ROWS];
     int ovf;
+    int inorder;                /* every pixel, no ranges */
+    u32 f_tot, f_wr;            /* U2_DIAG: FRT ticks of units, writes */
 } unit_work;
 
 /* flat span [a, b] (drawfill_nrm :121-176, a <= b): bytes to a 4-byte
@@ -740,15 +743,24 @@ HOTIN void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int xa, int x
 /* one row's span [a, b] (0..319) of a polygon: its pixels not drawn yet
  * (cv: 0, all), then the span joins the drawn ranges; 0 when the table
  * is full (w->ovf) */
-#define SPAN_OUT(xa, xb) do {                                           \
-    if (grd)                                                            \
-        row_grd(row, l, rr, lcv, rcv, (xa), (xb));                      \
-    else                                                                \
-        span_flat(row, (xa), (xb), color);                              \
+#ifdef U2_DIAG
+#define WT0 u16 w0_ = frt_read()
+#define WT1 w->f_wr += (u16)(frt_read() - w0_)
+#else
+#define WT0 do { } while (0)
+#define WT1 do { } while (0)
+#endif
+#define SPAN_OUT(xa, xb) do { \
+    WT0; \
+    if (grd) \
+        row_grd(row, l, rr, lcv, rcv, (xa), (xb)); \
+    else \
+        span_flat(row, (xa), (xb), color); \
+    WT1; \
 } while (0)
 
-/* one polygon (record r), rows b0..b1-1 only; w: the unit's ranges (0:
- * in order, every pixel) */
+/* one polygon (record r), rows b0..b1-1 only; w: the unit's ranges
+ * (w->inorder: every pixel) */
 HOTIN void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
 {
     int n = r[0];
@@ -852,7 +864,7 @@ HOTIN void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
             if (b > 319) b = 319;
             if (a > b)
                 continue;
-            if (!w) {
+            if (w->inorder) {
                 SPAN_OUT(a, b);
                 continue;
             }
@@ -931,8 +943,12 @@ static HOT void fill_unit(u32 u, u32 cpu)
     int b0 = u * UNIT_ROWS, b1 = b0 + UNIT_ROWS;
     int gaps = job_bg || job_clear;
     unit_work *w = (unit_work *)ctx[cpu]->uw;
+#ifdef U2_DIAG
+    u16 tu = frt_read();
+#endif
     int nr = 0;
     w->ovf = 0;
+    w->inorder = 0;
     for (int c = 0; c < 2; c++) {
         const vctx *x = job_c[c];
         if (!x)
@@ -961,16 +977,26 @@ static HOT void fill_unit(u32 u, u32 cpu)
             }
         }
         if (!w->ovf) {
-            if (gaps)
+            if (gaps) {
+                WT0;
                 for (int i = 0; i < UNIT_ROWS; i++)
                     gaps_row(visu_fb + (b0 + i) * 320, b0 + i, &w->cov[i]);
+                WT1;
+            }
+#ifdef U2_DIAG
+            w->f_tot += (u16)(frt_read() - tu);
+#endif
             return;
         }
     }
     /* in order: the background, then every polygon */
-    if (gaps)
+    w->inorder = 1;
+    if (gaps) {
+        WT0;
         for (int i = 0; i < UNIT_ROWS; i++)
             gaps_row(visu_fb + (b0 + i) * 320, b0 + i, 0);
+        WT1;
+    }
     for (int c = 0; c < 2; c++) {
         const vctx *x = job_c[c];
         if (!x)
@@ -978,10 +1004,13 @@ static HOT void fill_unit(u32 u, u32 cpu)
         const u16 *l0 = x->l0;
         for (u32 o = x->head[u]; o != NOLINK; ) {
             const u16 *r = l0 + o;
-            fill_poly(r, b0, b1, 0);
+            fill_poly(r, b0, b1, w);
             o = r[R_HEAD + u - ((s16)r[4] >> UNIT_SH)];
         }
     }
+#ifdef U2_DIAG
+    w->f_tot += (u16)(frt_read() - tu);
+#endif
 }
 
 static void ctx_reset(vctx *x)
@@ -1028,6 +1057,10 @@ static void object_end(vctx *x, int before)
 #ifdef U2_DIAG
 /* the lists' records, rows, area (shoelace, pixels), gouraud area */
 u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
+/* FRT ticks of both SH2s together: rotate / project, hidden / light,
+ * clip, list (and the object's chains); fill: unit work but writes,
+ * writes (spans, gouraud rows, gaps); where the code runs */
+u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at;
 static void diag_list(const vctx *x)
 {
     for (const u16 *r = x->l0; r < x->lp; ) {
@@ -1174,6 +1207,13 @@ static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f)
     const v_nlist *nrot = x->nrot;
     const v_pvlist *pvv = x->pvv;
     u16 *p1 = POLY1;
+#ifdef U2_DIAG
+    /* U2_DIAG: each polygon's time to hidden / light, clip, list */
+    u16 tq = frt_read();
+#define DT(v) do { u16 t_ = frt_read(); x->v += (u16)(t_ - tq); tq = t_; } while (0)
+#else
+#define DT(v) do { } while (0)
+#endif
     for (l += 2; *l; l++) {
         if (x->ovf)
             return;
@@ -1183,11 +1223,15 @@ static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f)
         p1[P_FLAGS] = fl;
         u16 sides = hdr & 0xff;
         p1[P_SIDES] = sides;
-        if (s[2] == 0xff && s[3] == 0xff)
+        if (s[2] == 0xff && s[3] == 0xff) {
+            DT(g_hl);
             continue;                   /* color -1 */
+        }
         const v_nlist *nn = &nrot[be16(s + 4)];
-        if (!(fl & F_2SIDE) && hidden(nn, &vrot[be16(s + 6)]))
+        if (!(fl & F_2SIDE) && hidden(nn, &vrot[be16(s + 6)])) {
+            DT(g_hl);
             continue;
+        }
         u8 col;
         if (!(fl & F_GOURAUD))
             col = (u8)(calclight(fl, nn) + s[2]);
@@ -1209,16 +1253,20 @@ static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f)
                 int q = calclight(fl, &nrot[vrot[p1[P_VX(i)]].normal]);
                 p1[P_GR(i)] = (u16)((u8)(q + col) << 8);
             }
+        DT(g_hl);
         if (dh)
             continue;                   /* entire polygon invisible */
         u16 *si = p1;
         if (dl) {
             si = newclip(x, p1, POLY2, (u16)(dh << 8 | dl), fl);
+            DT(g_clip);
             if (!si[P_SIDES])
                 continue;
         }
         list_add(x, si);
+        DT(g_add);
     }
+#undef DT
 }
 
 /* ---------------- the frame ----------------
@@ -1241,7 +1289,13 @@ static u32 job_nobj;
 static void geo_unit(vctx *x, u32 u, int before)
 {
     drawobject(x, job_obj[u]);
+#ifdef U2_DIAG
+    u16 t0 = frt_read();
+#endif
     object_end(x, before);
+#ifdef U2_DIAG
+    x->g_add += (u16)(frt_read() - t0);
+#endif
 }
 
 RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
@@ -1249,6 +1303,9 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
     (void)kind; (void)a; (void)b;
     u32 tag = SPLIT_SLAVE_TAG(seq);
     cache_purge();                      /* what the master wrote */
+#ifdef U2_DIAG
+    SH2_FRT_TCR = 0x01;                 /* the slave's FRT (sh/frt.h) */
+#endif
     if (job_kind) {
         vctx *x = ctx[1];
         SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), );
@@ -1269,6 +1326,14 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     visu_prof_clr = 0;
     m->xf = s->xf = 0;
     m->nobj = s->nobj = 0;
+#ifdef U2_DIAG
+    m->g_hl = m->g_clip = m->g_add = 0;
+    s->g_hl = s->g_clip = s->g_add = 0;
+    for (int c = 0; c < 2; c++) {
+        unit_work *w = (unit_work *)ctx[c]->uw;
+        w->f_tot = w->f_wr = 0;
+    }
+#endif
     u32 t0 = vbl_ticks32(0);
 #endif
     m->seq = s->seq = 0;
@@ -1284,6 +1349,12 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     visu_prof_sobj = s->nobj;
     visu_prof_xf = m->xf;
 #endif
+#ifdef U2_DIAG
+    visu_diag_g[0] = m->xf + s->xf;
+    visu_diag_g[1] = m->g_hl + s->g_hl;
+    visu_diag_g[2] = m->g_clip + s->g_clip;
+    visu_diag_g[3] = m->g_add + s->g_add;
+#endif
     if (m->ovf || s->ovf) {
 #ifdef PART_PROF
         visu_prof_redo++;
@@ -1294,9 +1365,20 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
         for (u32 i = 0; i < n; i++)
             geo_unit(m, i, 0);
         fill_lists(m, 0);
-        return;
+    } else
+        fill_lists(m, s);
+#ifdef U2_DIAG
+    visu_diag_f[0] = visu_diag_f[1] = 0;
+    for (int c = 0; c < 2; c++) {
+        unit_work *w = (unit_work *)ctx[c]->uw;
+        u32 t = *(volatile u32 *)CACHE_THROUGH(&w->f_tot);
+        u32 wr = *(volatile u32 *)CACHE_THROUGH(&w->f_wr);
+        visu_diag_f[0] += t - wr;
+        visu_diag_f[1] += wr;
     }
-    fill_lists(m, s);
+    visu_diag_fill_at = (u32)unit_p;
+    visu_diag_geo_at = (u32)drawobject;
+#endif
 }
 
 /* ---------------- init ---------------- */
