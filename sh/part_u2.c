@@ -1,0 +1,674 @@
+/*
+ * U2A (the ship flying out of the city after ALKU) and U2E (the city at
+ * the end): the VISU scene player.
+ * Original: reference/SecondReality/VISU/C/U2A.C and U2E.C (U2A.EXE /
+ * U2E.EXE, linked with the VISU library: sh/visu.c). C++ version:
+ * Parts/U2A/U2A.cpp, Parts/U2E/U2E.cpp ("C++:").
+ *
+ * ---- The original ----
+ *
+ * Both load the scene (U2x.00M: palette and the list of objects, a
+ * repeated object number is a copy with its own matrices; U2x.001..: the
+ * objects; U2x.0AB: the animation stream) and play the stream: each
+ * stream frame changes the objects' matrices (r0) and on/off and ends
+ * with the field of view. A drawn frame: background, every object that
+ * is on: r = r0 by the camera, sorted by the z of its centre vertex (far
+ * first), drawn (VISU.C vis_drawobject).
+ * The copper routine (copper2, every 70 Hz retrace) counts syncframe and
+ * shows the drawn pages in turn, each for its "frames" retraces; the
+ * main loop draws into a free page (of 4), then advances the stream by
+ * as many frames as it is late:
+ *   U2A.C:327-336  avgrepeat = (avgrepeat + syncframe - currframe + 1) / 2,
+ *                  repeat = max(1, avgrepeat) stream frames.
+ *   U2E.C:435-444  repeat = max(0, syncframe - currframe + 1), the page
+ *                  shown max(1, repeat) retraces; (repeat + 1) / 2 stream
+ *                  frames, currframe + 2 each (the stream is at 35 Hz).
+ * U2A.C: waits for the music (order > 10 and row > 46), palette = scene
+ *   colours with 192..255 from U2ABG.UH, window 0..319 x 25..174, loop
+ *   until the music (order > 11 and row > 54) or the stream's end, the 4
+ *   pages to the background.
+ * U2E.C: the DAC to white (33 steps of +2, colours 1..253), 16 frames,
+ *   the letterbox (fadeset: rows 25..174 colours 253 / 254, the rest 0 /
+ *   252), 16 frames, colours 1..252 to black and 253, 254 to white (33
+ *   steps), palette = scene colours with 252, 255 black and 253, 254
+ *   white, waits for the music (order > 18), the first loop round only
+ *   sets the time (firstframe), clear to colour 255 instead of the
+ *   background, objects named "?_..." drawn first (dist 1e9), "?s01" last
+ *   while 1800 < currframe < 2200; ends at the stream's end; then 16 steps
+ *   of +4 to white, written from DAC index 255 (each colour j gets the
+ *   value of j + 1, colour 255 the value of 0; C++:497 the same).
+ *
+ * ---- Here ----
+ *
+ * The copper's bookkeeping (cl[], copperdelay, avgrepeat++ when no page
+ * is ready, syncframe, deadlock) runs once per 70 Hz step (sh/demo.c: 7 / 6
+ * a VBlank) as copper2 does per retrace, and the main loop waits for a
+ * free page as the original. The 32X has 2 frame buffers: a drawn frame
+ * is shown at the next VBlank (not after the pages before it). The time
+ * the stream advances is the original's (syncframe - currframe).
+ *
+ * The music waits are "reached or passed" (AGENTS.md): U2A starts at
+ * 11:47 and ends at 12:55, U2E starts at 19:00.
+ */
+#include "demo.h"
+#include "video.h"
+#include "work.h"
+#include "visu.h"
+#include "frt.h"
+#include "text.h"
+
+#define DATA_U2A    51          /* tools/make_data.py visu_scene */
+#define DATA_U2ABG  52          /* U2ABG.UH: 16 header + 768 palette + 320x200 */
+#define DATA_U2E    53
+
+#define MAXOBJ      64          /* U2A 6, U2E 58 (U2x.00M) */
+
+typedef struct {
+    v_object *o;
+    s32 dist;
+    int index;
+    int on;
+} s_co;
+
+typedef struct {
+    u8 bg[64000];                       /* U2A: U2ABG.UH's picture */
+    u8 fpal[768];                       /* U2E.C fpal */
+    v_object camobject;
+    v_rmatrix cam;
+    v_object obj[MAXOBJ];
+    v_rmatrix rm[MAXOBJ][2];
+    s_co co[MAXOBJ];
+    int order[MAXOBJ];
+    u32 visu[];                         /* visu_init: the rest */
+} u2_work;
+
+#define VISU_BYTES (PART_WORK_BYTES - sizeof(u2_work))
+_Static_assert(PART_WORK_BYTES - sizeof(u2_work) >= VISU_WORK_MIN, "part_work");
+
+#define W ((u2_work *)part_work)
+
+static const u8 *blob, *scene0, *stream0, *sp;
+static int conum, ordernum, city, xit, fov, u2e;
+static struct { int frames, ready; } cl[4];
+static int clr, clw, deadlock, coppercnt, syncframe, currframe, copperdelay;
+static int repeat, avgrepeat, firstframe;
+static int phase, cnt, flip_pending, pal_pending;
+#define fpal (W->fpal)
+#define camobject (W->camobject)
+#define cam (W->cam)
+
+static inline u32 be32(const u8 *p)
+{
+    return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3];
+}
+
+static const u8 *file(int i)
+{
+    return blob + be32(blob + 4 + 8 * i);
+}
+
+static void zero_rm(v_rmatrix *r)
+{
+    s32 *p = (s32 *)r;
+    for (u32 i = 0; i < sizeof *r / 4; i++)
+        p[i] = 0;
+}
+
+/* U2A.C:147-219 (U2E.C:207-263) */
+static void scene_load(void)
+{
+    scene0 = file(0);
+    stream0 = file(1);
+    city = scene0[15] == 'C' ? 1 : scene0[15] == 'R' ? 2 : 0;
+    const s16 *ip = (const s16 *)(scene0 + be32(scene0 + 4));
+    int d = conum = *ip++;
+    for (int a = 0; a < MAXOBJ; a++) {
+        W->co[a].o = 0;
+        W->co[a].index = 0;
+        W->co[a].on = 0;
+        W->co[a].dist = 0;
+    }
+    for (int f = -1, c = 1; c < d && c < MAXOBJ; c++) {
+        int e = *ip++;
+        v_object *o = &W->obj[c];
+        if (e > f) {
+            f = e;
+            visu_loadobject(o, file(1 + e));
+            W->co[c].index = e;
+        } else {
+            int g;
+            for (g = 0; g < c; g++)
+                if (W->co[g].index == e)
+                    break;
+            W->co[c] = W->co[g];
+            *o = *W->co[g].o;
+        }
+        o->r = &W->rm[c][0];
+        o->r0 = &W->rm[c][1];
+        zero_rm(o->r);
+        zero_rm(o->r0);
+        W->co[c].o = o;
+        W->co[c].on = 0;
+    }
+    W->co[0].o = &camobject;
+    camobject.r = &cam;
+    camobject.r0 = &cam;
+}
+
+/* U2A.C:74-88 (one scene: U2x.0AA lists only 0AB) */
+static void resetscene(void)
+{
+    sp = stream0;
+    for (int a = 0; a < conum; a++) {
+        zero_rm(W->co[a].o->r);
+        zero_rm(W->co[a].o->r0);
+    }
+}
+
+/* U2A.C:53-72 */
+static s32 lsget(u32 f)
+{
+    s32 l = 0;
+    switch (f & 3) {
+    case 1:
+        l = (s8)sp[0];
+        sp += 1;
+        break;
+    case 2:
+        l = sp[0] | (s32)(s8)sp[1] << 8;
+        sp += 2;
+        break;
+    case 3:
+        l = (s32)((u32)sp[0] | (u32)sp[1] << 8 | (u32)sp[2] << 16 | (u32)sp[3] << 24);
+        sp += 4;
+        break;
+    }
+    return l;
+}
+
+/* U2A.C:338-429: one stream frame */
+static void parse_frame(void)
+{
+    int onum = 0;
+    while (!xit) {
+        int a = *sp++;
+        if (a == 0xff) {
+            a = *sp++;
+            if (a <= 0x7f) {
+                fov = a << 8;
+                break;
+            } else if (a == 0xff) {
+                resetscene();
+                xit = 1;
+                continue;
+            }
+        }
+        if ((a & 0xc0) == 0xc0) {
+            onum = (a & 0x3f) << 4;
+            a = *sp++;
+        }
+        onum = (onum & 0xff0) | (a & 0xf);
+        if (onum < MAXOBJ)              /* (the original's co[] has 256) */
+            switch (a & 0xc0) {
+            case 0x80: W->co[onum].on = 1; break;
+            case 0x40: W->co[onum].on = 0; break;
+            }
+        if (onum >= conum) {            /* return(3) */
+            xit = 1;
+            break;
+        }
+        v_rmatrix *r = W->co[onum].o->r0;
+        u32 pflag = 0;
+        switch (a & 0x30) {
+        case 0x10: pflag = sp[0]; sp += 1; break;
+        case 0x20: pflag = sp[0] | (u32)sp[1] << 8; sp += 2; break;
+        case 0x30: pflag = sp[0] | (u32)sp[1] << 8 | (u32)sp[2] << 16; sp += 3; break;
+        }
+        r->x += lsget(pflag);
+        r->y += lsget(pflag >> 2);
+        r->z += lsget(pflag >> 4);
+        if (pflag & 0x40) {             /* word matrix */
+            for (int b = 0; b < 9; b++)
+                if (pflag & (0x80 << b))
+                    r->m[b] += lsget(2);
+        } else {                        /* byte matrix */
+            for (int b = 0; b < 9; b++)
+                if (pflag & (0x80 << b))
+                    r->m[b] += lsget(1);
+        }
+    }
+}
+
+/* copper2 (U2A.C:105-133), one 70 Hz retrace */
+static void copper2(void)
+{
+    syncframe++;
+    for (int i = 0; i < 4; i++)
+        if (cl[i].ready == 2)
+            cl[i].ready = 0;
+    deadlock++;
+    coppercnt++;
+    if (copperdelay > 0)
+        copperdelay--;
+    if (copperdelay > 0)
+        return;
+    copperdelay = 0;
+    if (cl[clr].ready) {
+        cl[(clr - 1) & 3].ready = 2;
+        copperdelay = cl[clr].frames;
+        clr = (clr + 1) & 3;
+    } else
+        avgrepeat++;
+}
+
+#ifdef PART_PROF
+static u16 prof_c;
+#endif
+
+/* U2A.C:284-324 / U2E.C:393-432 */
+static void draw_frame(void)
+{
+#ifdef PART_PROF
+    u16 c0 = frt_read();
+#endif
+    if (u2e) {
+        video_fill(255);                /* vid_clear255 */
+        visu_frame_begin(0);
+    } else
+        visu_frame_begin(W->bg);        /* vid_clearbg(bg): in the units */
+#ifdef PART_PROF
+    prof_c = (u16)(frt_read() - c0);
+#endif
+    visu_cameraangle((u16)fov);
+    ordernum = 0;
+    for (int a = 1; a < conum; a++)
+        if (W->co[a].on) {
+            W->order[ordernum++] = a;
+            v_object *o = W->co[a].o;
+            *o->r = *o->r0;
+            visu_applyrmatrix(o->r, &cam);
+            int b = o->pl[0][1];        /* center vertex */
+            if (!u2e)
+                W->co[a].dist = visu_singlez(b, o->v0, o->r);
+            else {
+                if (o->name[1] == '_')
+                    W->co[a].dist = 1000000000;
+                else
+                    W->co[a].dist = visu_singlez(b, o->v0, o->r);
+                if (currframe > 900 * 2 && currframe < 1100 * 2)
+                    if (o->name[1] == 's' && o->name[2] == '0' && o->name[3] == '1')
+                        W->co[a].dist = 1;
+            }
+        }
+    if (!u2e) {                         /* U2A.C:301-310 */
+        if (city == 1) {
+            W->co[2].dist = 1000000000;
+            W->co[7].dist = 1000000000;
+            W->co[13].dist = 1000000000;
+        }
+        if (city == 2)
+            W->co[14].dist = 1000000000;
+    }
+    for (int a = 0; a < ordernum; a++) {
+        int c = W->order[a];
+        s32 dis = W->co[c].dist;
+        int b;
+        for (b = a - 1; b >= 0 && dis > W->co[W->order[b]].dist; b--)
+            W->order[b + 1] = W->order[b];
+        W->order[b + 1] = c;
+    }
+    for (int a = 0; a < ordernum; a++)
+        visu_drawobject(W->co[W->order[a]].o);
+    visu_frame_end();
+}
+
+static void present(void)
+{
+    video_flip_request();
+    flip_pending = 1;
+}
+
+#ifdef PART_PROF
+extern u32 visu_prof_fill, visu_prof_units, visu_prof_xf;
+static u16 prof_r, prof_x;
+static void prof_show(void)
+{
+    char buf[40], *q = buf;
+    q = text_str(q, "R"); q = text_udec(q, prof_r, 5);
+    q = text_str(q, " X"); q = text_udec(q, prof_x, 5);
+    q = text_str(q, " F"); q = text_udec(q, (u32)currframe, 5);
+    text_draw(4, 2, buf);
+    q = buf;
+    q = text_str(q, "C"); q = text_udec(q, prof_c, 5);
+    q = text_str(q, " P"); q = text_udec(q, visu_prof_fill, 5);
+    q = text_str(q, " U"); q = text_udec(q, visu_prof_units, 2);
+    q = text_str(q, " T"); q = text_udec(q, visu_prof_xf, 5);
+    text_draw(4, 2 + TEXT_CH, buf);
+}
+#endif
+
+/* one round of the main loop after the wait for a free page: returns 1
+ * when the loop has ended (xit) */
+static int loop_round(void)
+{
+    int drew = 0;
+    if (!u2e || !firstframe) {
+#ifdef PART_PROF
+        u16 p0 = frt_read();
+        visu_prof_fill = 0;
+#endif
+        draw_frame();
+        drew = 1;
+#ifdef PART_PROF
+        prof_r = (u16)(frt_read() - p0);
+        if (prof_r > prof_x) prof_x = prof_r;
+        prof_show();
+#endif
+    } else {
+        syncframe = 0;
+        firstframe = 0;
+        coppercnt = 1;
+    }
+    if (!u2e) {                         /* U2A.C:327-335 */
+        avgrepeat = (avgrepeat + (syncframe - currframe) + 1) / 2;
+        repeat = avgrepeat;
+        if (repeat < 1) repeat = 1;
+        cl[clw].frames = repeat;
+        cl[clw].ready = 1;
+        clw = (clw + 1) & 3;
+        currframe += repeat;
+    } else {                            /* U2E.C:435-444 */
+        int a = syncframe - currframe;
+        repeat = a + 1;
+        if (repeat < 0) repeat = 0;
+        cl[clw].frames = repeat == 0 ? 1 : repeat;
+        cl[clw].ready = 1;
+        clw = (clw + 1) & 3;
+        repeat = (repeat + 1) / 2;
+        currframe += repeat * 2;
+    }
+    while (repeat-- && !xit)
+        parse_frame();
+    if (drew)
+        present();
+    deadlock = 0;                       /* the next round starts */
+    return xit;
+}
+
+/* the wait for a free page (U2A.C:279-282): 1 while waiting */
+static int page_wait(void)
+{
+    return cl[clw].ready && !(deadlock > 16);
+}
+
+static void loop_start(void)
+{
+    xit = 0;
+    coppercnt = 0;
+    syncframe = 0;
+    avgrepeat = 1;
+    cl[0].ready = 0;
+    cl[1].ready = 0;
+    cl[2].ready = 0;
+    cl[3].ready = 1;
+    deadlock = 0;
+}
+
+static void common_init(int e)
+{
+    u2e = e;
+    blob = demo_data(e ? DATA_U2E : DATA_U2A, 0);
+    visu_init(W->visu, VISU_BYTES);
+    visu_fb = IMG_LINE(0);
+    scene_load();
+    resetscene();
+    /* the original's statics as the EXE starts */
+    for (int i = 0; i < 4; i++)
+        cl[i].frames = cl[i].ready = 0;
+    clr = clw = deadlock = coppercnt = syncframe = currframe = 0;
+    copperdelay = 16;
+    repeat = avgrepeat = 0;
+    firstframe = 1;
+    fov = 0;
+    xit = 0;
+    phase = 0;
+    cnt = 0;
+    flip_pending = pal_pending = 0;
+#ifdef PART_PROF
+    prof_x = 0;
+#endif
+}
+
+static void top_of_frame(void)
+{
+    if (flip_pending) {
+        video_flip_wait();
+        flip_pending = 0;
+    }
+    if (pal_pending) {
+        demo_dac_upload();
+#ifdef PART_PROF
+        static const u16 tp[2] = { COLOR(31, 31, 31), COLOR(0, 0, 8) };
+        video_set_palette(tp, PAL_TEXT_FG, 2);
+#endif
+        pal_pending = 0;
+    }
+}
+
+/* ================= U2A ================= */
+
+enum { A_WAIT, A_RUN, A_END1, A_END2, A_DONE };
+
+void u2a_init(void)
+{
+    common_init(0);
+    const u8 *bg = demo_data(DATA_U2ABG, 0);
+    for (int i = 0; i < 64000; i += 4)
+        *(u32 *)&W->bg[i] = *(const u32 *)&bg[16 + 768 + i];
+    /* U2A.C:152: the scene's colours 192..255 = U2ABG.UH's 0..63 */
+    for (int i = 0; i < 768; i++)
+        demo_dac[i] = scene0[16 + i];
+    for (int i = 0; i < 64 * 3; i++)
+        demo_dac[192 * 3 + i] = bg[16 + i];
+}
+
+int u2a_frame(u32 steps70)
+{
+    top_of_frame();
+    switch (phase) {
+    case A_WAIT:
+        if (!demo_mus_reached(11, 47))      /* U2A.C:229-240 */
+            return 0;
+        /* vid_init(3) (no mode set), the palette, the window: :242-247.
+         * C++:160 clears the screen; the original keeps the pages */
+        visu_window(0, 319, 25, 174, 512, 9999999);
+        video_fill(0);
+        video_set_border(0);
+        pal_pending = 1;
+        present();
+        loop_start();
+        phase = A_RUN;
+        return 0;
+    case A_RUN:
+        for (u32 s = 0; s < steps70; s++)
+            copper2();
+        if (demo_mus_reached(12, 55))       /* U2A.C:269-276 */
+            xit = 1;
+        if (!xit) {
+            if (page_wait())
+                return 0;
+            loop_round();
+            return 0;
+        }
+        /* U2A.C:432-441: all pages to the background */
+        demo_draw_picture(W->bg);
+        present();
+        phase = A_END1;
+        return 0;
+    case A_END1:
+        demo_draw_picture(W->bg);
+        video_set_border(0);
+        present();
+        phase = A_END2;
+        return 0;
+    default:
+        return 1;
+    }
+}
+
+/* ================= U2E ================= */
+
+enum { E_FADE1, E_HOLD1, E_SET1, E_SET2, E_HOLD2, E_FADE2, E_WAITMUS, E_RUN,
+       E_FADEOUT, E_DONE };
+
+/* fadeset (U2E.C:145-184) as a 320-byte line: pixels 0..67 (bytes 0..16
+ * of the 4 planes), 68..252 (bytes 17..63, byte 63 only plane 0), 253..255
+ * (byte 63, planes 1..3), 256..319 (bytes 64..79). Rows 0..24: the last
+ * memset is at y * 80 + 252, not + 64 (rows y + 3, bytes 12..27, which
+ * the rows after write again): pixels 256..319 stay as they were. */
+static void fadeset(void)
+{
+    for (int y = 0; y < 200; y++) {
+        volatile u8 *p = IMG_LINE(y);
+        int mid = y >= 25 && y < 175;
+        u8 a = mid ? 254 : 0, b = mid ? 253 : 252;
+        for (int x = 0; x < 68; x++) p[x] = a;
+        for (int x = 68; x < 253; x++) p[x] = b;
+        for (int x = 253; x < 256; x++) p[x] = a;
+        if (y >= 25)
+            for (int x = 256; x < 320; x++) p[x] = a;
+    }
+    video_set_border(0);                /* the overscan: colour 0 */
+}
+
+void u2e_init(void)
+{
+    common_init(1);
+    /* U2E.C:198-205, 273-287: from a graphics mode (the part before):
+     * fpal = the DAC; else (the first part here) mode set (DAC black,
+     * the screen 0), fpal colour 0 black, 1..63 white, the rest black */
+    if (!demo_first)
+        for (int a = 0; a < 768; a++)
+            fpal[a] = demo_dac[a];
+    else {
+        for (int a = 0; a < 768; a++) {
+            fpal[a] = 0;
+            demo_dac[a] = 0;
+        }
+        for (int a = 3; a < 64 * 3; a++)
+            fpal[a] = 63;
+        video_fill(0);
+        demo_dac_upload();
+        present();
+    }
+}
+
+int u2e_frame(u32 steps70)
+{
+    top_of_frame();
+    switch (phase) {
+    case E_FADE1:                       /* U2E.C:289-296: 33 steps */
+        for (u32 s = 0; s < steps70 && cnt < 33; s++, cnt++)
+            for (int a = 3; a < 768 - 6; a++) {
+                fpal[a] += 2;
+                if (fpal[a] > 63) fpal[a] = 63;
+            }
+        for (int a = 0; a < 768; a++)
+            demo_dac[a] = fpal[a];
+        pal_pending = 1;
+        if (cnt >= 33) {
+            phase = E_HOLD1;
+            cnt = 0;
+        }
+        return 0;
+    case E_HOLD1:                       /* :298-301 */
+    case E_HOLD2:                       /* :315-318 */
+        cnt += steps70;
+        if (cnt >= 16) {
+            phase = phase == E_HOLD1 ? E_SET1 : E_FADE2;
+            cnt = 0;
+        }
+        return 0;
+    case E_SET1:                        /* :303-313: page 0, then the rest */
+        fadeset();
+        present();
+        phase = E_SET2;
+        return 0;
+    case E_SET2:
+        fadeset();
+        present();
+        phase = E_HOLD2;
+        return 0;
+    case E_FADE2:                       /* :320-335 */
+        for (u32 s = 0; s < steps70 && cnt < 33; s++, cnt++) {
+            for (int a = 3; a < 768 - 9; a++) {
+                fpal[a] -= 2;
+                if ((s8)fpal[a] < 0) fpal[a] = 0;
+            }
+            for (int a = 768 - 9; a < 768 - 3; a++) {
+                fpal[a] += 2;
+                if (fpal[a] > 63) fpal[a] = 63;
+            }
+        }
+        for (int a = 0; a < 768; a++)
+            demo_dac[a] = fpal[a];
+        pal_pending = 1;
+        if (cnt >= 33) {
+            /* :336-354: vid_init(11), the scene's palette with 252..255
+             * set, the window, the copper */
+            for (int i = 0; i < 768; i++)
+                demo_dac[i] = scene0[16 + i];
+            for (int i = 0; i < 3; i++) {
+                demo_dac[255 * 3 + i] = 0;
+                demo_dac[252 * 3 + i] = 0;
+                demo_dac[253 * 3 + i] = 63;
+                demo_dac[254 * 3 + i] = 63;
+            }
+            visu_window(0, 319, 25, 174, 512, 9999999);
+            phase = E_WAITMUS;
+            cnt = 0;
+        }
+        return 0;
+    case E_WAITMUS:                     /* :356-365, the copper runs */
+        for (u32 s = 0; s < steps70; s++)
+            copper2();
+        if (!demo_mus_reached(19, 0))
+            return 0;
+        loop_start();                   /* :367-373 */
+        phase = E_RUN;
+        loop_round();                   /* firstframe */
+        return 0;
+    case E_RUN:
+        for (u32 s = 0; s < steps70; s++)
+            copper2();
+        if (!xit) {
+            if (page_wait())
+                return 0;
+            loop_round();
+            return 0;
+        }
+        /* :543-555: from the DAC, 16 steps of +4 from index 255 */
+        for (int a = 0; a < 768; a++)
+            fpal[a] = demo_dac[a];
+        phase = E_FADEOUT;
+        cnt = 0;
+        return 0;
+    case E_FADEOUT:
+        for (u32 s = 0; s < steps70 && cnt < 16; s++, cnt++)
+            for (int a = 0; a < 768; a++) {
+                fpal[a] += 4;
+                if (fpal[a] > 63) fpal[a] = 63;
+            }
+        for (int j = 0; j < 255; j++)
+            for (int i = 0; i < 3; i++)
+                demo_dac[j * 3 + i] = fpal[(j + 1) * 3 + i];
+        for (int i = 0; i < 3; i++)
+            demo_dac[255 * 3 + i] = fpal[i];
+        pal_pending = 1;
+        if (cnt >= 16)
+            phase = E_DONE;
+        return 0;
+    default:
+        return 1;
+    }
+}

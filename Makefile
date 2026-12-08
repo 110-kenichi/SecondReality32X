@@ -71,7 +71,7 @@ $(B)/sr32x.bin: $(B)/sr32x.elf
 	$(SHOBJC) -O binary $< $@
 
 # ---- ROM data area (common/sound_ipc.h DATA_BASE) ----
-$(B)/data.bin: tools/make_data.py tools/s3m_convert.py tools/readp.py assets/music/MUSIC0.S3M assets/music/MUSIC1.S3M $(wildcard assets/images/* assets/endscrl/* assets/dots/* assets/tunneli/* assets/forest/* assets/water/* assets/pam/* assets/alku/* assets/lens/* assets/plz/* assets/coman/* assets/jplogo/* assets/credits/* assets/techno/*)
+$(B)/data.bin: tools/make_data.py tools/s3m_convert.py tools/readp.py assets/music/MUSIC0.S3M assets/music/MUSIC1.S3M $(wildcard assets/images/* assets/endscrl/* assets/dots/* assets/tunneli/* assets/forest/* assets/water/* assets/pam/* assets/alku/* assets/lens/* assets/plz/* assets/coman/* assets/jplogo/* assets/credits/* assets/techno/* assets/glenz/* assets/u2a/* assets/u2e/* assets/visu/*)
 	$(PYTHON) tools/make_data.py $@ $(B)/datawork
 
 $(TARGET): $(B)/sr32x.bin $(B)/data.bin tools/fixrom.py

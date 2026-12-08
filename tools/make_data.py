@@ -565,6 +565,78 @@ def techno_ov(name, src):
     return bytes(out), 0, None
 
 
+def visu_object(d):
+    """reference/SecondReality/VISU/VISU.C vis_loadobject's chunk file with
+    every field the SH2 reads turned big-endian, layout unchanged: chunk
+    length (u32), VERS / VERT / NORM counts (u16), VERT vlist (s32 x, y, z,
+    s16 normal, RESERVED: CD.H s_vlist), NORM nlist (4 x s16), POLY records
+    (CD.H polydata: bytes sides, flags, color, RESERVED as they are, then
+    the normal and the vertex words), ORD0 / ORDE polylists (words)."""
+    d = bytearray(d)
+    def sw(o, n, f):                       # n items of struct format f
+        sz = struct.calcsize('<' + f)
+        d[o:o + n * sz] = struct.pack('>' + f * n, *struct.unpack('<' + f * n, d[o:o + n * sz]))
+    p = 0
+    while True:
+        tag = bytes(d[p:p + 4])
+        ln = struct.unpack('<I', d[p + 4:p + 8])[0]
+        sw(p + 4, 1, 'I')
+        q = p + 8
+        assert q % 4 == 0, 'chunk data not 4-byte aligned'
+        if tag == b'END ':
+            break
+        if tag == b'VERS':
+            sw(q, ln // 2, 'H')
+        elif tag == b'VERT':
+            vn = struct.unpack('<H', d[q:q + 2])[0]
+            assert ln == 4 + 16 * vn
+            sw(q, 2, 'H')
+            sw(q + 4, vn, 'iiihh')
+        elif tag == b'NORM':
+            nn = struct.unpack('<H', d[q:q + 2])[0]
+            assert ln == 4 + 8 * nn
+            sw(q, 2 + 4 * nn, 'h')
+        elif tag == b'POLY':
+            r = 2                          # after the zero word (CD.H)
+            while r < ln and d[q + r]:
+                sides = d[q + r]
+                sw(q + r + 4, 1 + sides, 'H')
+                r += 6 + 2 * sides
+        elif tag[:3] == b'ORD':
+            sw(q, ln // 2, 'H')
+        elif tag != b'NAME':
+            raise ValueError(tag)
+        p = q + ln
+    return bytes(d)
+
+
+def visu_scene(name, prefix, nobj):
+    """A VISU scene (U2A.C / U2E.C): prefix.00M (materials: palette at 16,
+    object list at LONGAT(4)), prefix.0AB (the animation stream, U2x.0AA
+    lists only scene 1 = 0AB for both), prefix.001..nobj (visu_object).
+    The 00M's u32 at 4 and its words from there on big-endian; the stream
+    raw (read byte by byte). Blob: u32 n, n x (u32 offset, u32 length),
+    files 4-byte aligned: [0] 00M, [1] 0AB, [2 + i] object i + 1."""
+    m = bytearray(open(os.path.join(ROOT, prefix + '.00M'), 'rb').read())
+    at = struct.unpack('<I', m[4:8])[0]
+    m[4:8] = struct.pack('>I', at)
+    nw = (len(m) - at) // 2
+    m[at:at + 2 * nw] = struct.pack('>%dh' % nw, *struct.unpack('<%dh' % nw, m[at:at + 2 * nw]))
+    aa = open(os.path.join(ROOT, prefix + '.0AA'), 'rb').read()
+    assert struct.unpack('<4h', aa) == (1, 0, -1, -1), aa
+    files = [bytes(m), open(os.path.join(ROOT, prefix + '.0AB'), 'rb').read()]
+    for i in range(1, nobj + 1):
+        files.append(visu_object(open(os.path.join(ROOT, '%s.%03d' % (prefix, i)), 'rb').read()))
+    head = 4 + 8 * len(files)
+    out = bytearray(struct.pack('>I', len(files)))
+    body = bytearray()
+    for f in files:
+        out += struct.pack('>II', head + len(body), len(f))
+        body += f + b'\0' * ((-len(f)) % 4)
+    print(f'{name}: {len(files)} files, {head + len(body)} bytes')
+    return bytes(out + body), 0, None
+
+
 entries = [
     convert_music('music0', 'assets/music/MUSIC0.S3M', 0x78),   # 0 DATA_MUSIC0
     convert_picture_400('begpic', 'assets/images/SRTITLE.UP'),  # 1 sh/part_beglogo.c
@@ -676,6 +748,17 @@ entries = [
     # is SIN1024.INC (ZOOM.ASM:28-29), the same bytes as TECHNO's: entry 47.
     raw_file('glenzfc', 'assets/glenz/FC.UH', 64784),
     inc_words('glenzsin', 'assets/glenz/MATHSIN.INC', 4500),
+    # 51..53 sh/part_u2a.c, sh/part_u2e.c, sh/visu.c: reference/SecondReality/
+    # VISU (C/U2A.C, C/U2E.C + the VISU library). The scene files are
+    # reference/SecondReality/MAIN/DATA/U2A.* / U2E.*, U2ABG.UH is VISU/C's
+    # (U2A.C bg[]: 16-byte header, palette 768, 320x200).
+    visu_scene('u2a', 'assets/u2a/U2A', 3),
+    raw_file('u2abg', 'assets/u2a/U2ABG.UH', 64784),
+    visu_scene('u2e', 'assets/u2e/U2E', 42),
+    # 54, 55 sh/visu.c: reference/SecondReality/VISU/AVISTAN.INC (_avistan,
+    # vid_cameraangle) and AFILLDIV.INC (_afilldiv, drawfill_grd), ADATA.ASM
+    inc_words('visutan', 'assets/visu/AVISTAN.INC', 256),
+    inc_words('visudiv', 'assets/visu/AFILLDIV.INC', 512),
 ]
 
 head = 8 + 12 * len(entries)

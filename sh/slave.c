@@ -11,6 +11,7 @@
 #include "mixer.h"
 #include "job.h"
 #include "demo.h"
+#include "visu.h"
 
 #define SH2_CCR (*(volatile u8 *)0xFFFFFE92)   /* sh/start.s CacheControl */
 
@@ -51,6 +52,8 @@ void s_main(void)
                 minvball_slave(kind, a, b, j);
             else if (kind == JOB_GLENZ)
                 glenz_slave(kind, a, b, j);
+            else if (kind == JOB_U2)
+                visu_slave(kind, a, b, j);
             sh->s_job_ticks = (u16)(frt_read() - t0);
             sh->s_job_mix = mixer_ticks_sum - m0;  /* of it, the mixer */
             last_job = j;

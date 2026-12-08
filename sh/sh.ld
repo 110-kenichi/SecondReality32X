@@ -64,6 +64,14 @@ SECTIONS {
 		__techno_hot_end = .;
 		. = ALIGN(0x4);
 
+		/* U2A / U2E's fill units: copied into part_work the same way
+		 * (sh/visu.c) */
+		. = ALIGN(0x10);
+		__u2_hot_start = .;
+		*(.u2_hot)
+		__u2_hot_end = .;
+		. = ALIGN(0x4);
+
 		. = ALIGN(0x10);
 		__INIT_SECTION__ = . ;
 		*(.init)

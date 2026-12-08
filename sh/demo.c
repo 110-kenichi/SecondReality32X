@@ -34,6 +34,8 @@ static const part_def parts[PART_COUNT] = {
     [PART_ENDLOGO] = { "ENDLOGO", endlogo_init, endlogo_frame },
     [PART_ENDSCRL] = { "ENDSCRL", endscrl_init, endscrl_frame },
     [PART_CRED]    = { "CRED",    cred_init,    cred_frame },
+    [PART_U2A]     = { "U2A",     u2a_init,     u2a_frame },
+    [PART_U2E]     = { "U2E",     u2e_init,     u2e_frame },
 };
 static const u8 run_order[] = PART_RUN_ORDER_INIT;
 
