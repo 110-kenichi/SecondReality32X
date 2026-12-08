@@ -34,6 +34,9 @@ u32 visu_prof_geo;              /* FRT counts drawing the objects (both) */
 u32 visu_prof_sobj;             /* objects the slave drew */
 u32 visu_prof_words;            /* most list words of a fill */
 u32 visu_prof_redo;             /* frames drawn again (a list full) */
+#ifdef U2_FLASH
+u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder;
+#endif
 #endif
 
 #define DATA_VISUTAN  54        /* AVISTAN.INC (tools/make_data.py) */
@@ -643,6 +646,7 @@ typedef struct {
     int ovf;
     int inorder;                /* every pixel, no ranges */
     u32 f_tot, f_wr;            /* U2_DIAG: FRT ticks of units, writes */
+    u32 dg_inorder, dg_busy;    /* U2_FLASH: units done in order; in a unit */
 } unit_work;
 
 /* flat span [a, b] (drawfill_nrm :121-176, a <= b): bytes to a 4-byte
@@ -1059,6 +1063,9 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
     }
     /* in order: the background, then every polygon */
     w->inorder = 1;
+#ifdef U2_FLASH
+    w->dg_inorder++;
+#endif
     if (gaps) {
         WT0;
         for (int i = 0; i < UNIT_ROWS; i++)
@@ -1209,6 +1216,9 @@ static HOTF void list_add(vctx *x, const u16 *P)
             return;
         }
         object_end(x, 0);
+#ifdef U2_FLASH
+        visu_dg_flush++;
+#endif
         fill_lists(x, 0);
     }
     u16 *r = x->lp;
@@ -1452,6 +1462,29 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
 #endif
 }
 
+#ifdef U2_FLASH
+/* U2_FLASH: a unit with the slave's "in a unit" flag around it (the SH2
+ * cache writes through: the master reads the flag past its cache) */
+static HOTFILL void fill_unit_dg(u32 u, u32 cpu)
+{
+    unit_work *w = (unit_work *)ctx[cpu]->uw;
+    *(volatile u32 *)CACHE_THROUGH(&w->dg_busy) = 1;
+    fill_unit(u, cpu);
+    *(volatile u32 *)CACHE_THROUGH(&w->dg_busy) = 0;
+}
+
+/* after visu_frame: the slave still in a unit (counted), the units done
+ * in order by both SH2s so far */
+void visu_dg_sample(void)
+{
+    unit_work *s = (unit_work *)ctx[1]->uw, *m = (unit_work *)ctx[0]->uw;
+    if (*(volatile u32 *)CACHE_THROUGH(&s->dg_busy))
+        visu_dg_busy++;
+    visu_dg_inorder = *(volatile u32 *)CACHE_THROUGH(&m->dg_inorder) +
+                      *(volatile u32 *)CACHE_THROUGH(&s->dg_inorder);
+}
+#endif
+
 /* ---------------- init ---------------- */
 
 /* one SH2's state and buffers at p (4-byte aligned), its list up to e */
@@ -1468,6 +1501,9 @@ static vctx *ctx_init(u8 *p, u8 *e)
         x->polys[i] = 0;
     x->clipvisfl = 0;
     x->uw = x->polys + POLYS_N;
+#ifdef U2_FLASH
+    ((unit_work *)x->uw)->dg_inorder = ((unit_work *)x->uw)->dg_busy = 0;
+#endif
     x->l0 = (u16 *)((u8 *)x->uw + ((sizeof(unit_work) + 3) & ~3u));
     x->lend = (u16 *)e;
     ctx_reset(x);
@@ -1483,7 +1519,11 @@ void visu_init(void *work, u32 bytes, void *work2, u32 bytes2)
         a[i] = fd[i];
     afd = a;
     u8 *rest = (u8 *)(a + 512);
+#ifdef U2_FLASH
+    unit_p = fill_unit_dg;
+#else
     unit_p = fill_unit;
+#endif
 #if defined(__sh__) || defined(__SH2__)
     {                                   /* the code to where it is linked */
         u32 *d = _u2_ovl_start;

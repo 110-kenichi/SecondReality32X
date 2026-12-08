@@ -102,6 +102,13 @@ static struct { int frames, ready; } cl[4];
 static int clr, clw, deadlock, coppercnt, syncframe, currframe, copperdelay;
 static int repeat, avgrepeat, firstframe;
 static int phase, cnt, flip_pending, pal_pending;
+#ifdef U2_FLASH
+/* U2_FLASH (with PART_PROF): the events that could show a dark frame */
+static u32 dg_fs, dg_pal;
+static int dg_run;                      /* U2E's scene loop runs */
+extern u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder;
+void visu_dg_sample(void);
+#endif
 #define fpal (W->fpal)
 #define camobject (W->camobject)
 #define cam (W->cam)
@@ -317,6 +324,9 @@ static void draw_frame(void)
         visu_frame(0, 1, 255, W->dobj, (u32)ordernum);
     else                                /* vid_clearbg(bg): in the units */
         visu_frame(W->bg, 0, 0, W->dobj, (u32)ordernum);
+#ifdef U2_FLASH
+    visu_dg_sample();
+#endif
 }
 
 static void present(void)
@@ -395,9 +405,31 @@ static void prof_show(void)
 #else
     prof_line(3, "C", visu_prof_clr, 6, " U", visu_prof_units, 2, " O", visu_prof_sobj, 2);
 #endif
+#ifdef U2_FLASH
+    /* events (count and the stream frame, currframe / 2, of the last):
+     * 4: I units done in order (too many ranges / polygons), K frames
+     * drawn again by the master; 5: S list flushes, B the slave still in
+     * a unit after the frame; 6: M the shown buffer not the chosen one
+     * as a frame starts, P palette uploads while the scene runs */
+    {
+        static u32 last[6], at[6];
+        u32 v[6] = { visu_dg_inorder, visu_prof_redo, visu_dg_flush,
+                     visu_dg_busy, dg_fs, dg_pal };
+        for (int i = 0; i < 6; i++)
+            if (v[i] != last[i]) {
+                last[i] = v[i];
+                at[i] = (u32)currframe / 2;
+            }
+        prof_line(4, "I", v[0], 4, "/", at[0], 4, " K", v[1], 3);
+        prof_line(5, "S", v[2], 4, "/", at[2], 4, " B", v[3], 3);
+        prof_line(6, "M", v[4], 3, "/", at[4], 4, " P", v[5], 3);
+        prof_line(7, "K", at[1], 4, " B", at[3], 4, " P", at[5], 4);
+    }
+#else
     prof_line(4, "T", visu_prof_xf, 6, " K", visu_prof_redo, 3, " L", visu_prof_words, 5);
     prof_line(5, "G", prof_xg, 7, " P", prof_xp, 7, 0, 0, 0);
     prof_line(6, "T", prof_xt, 6, " O", prof_xo, 2, "/", prof_xn, 2);
+#endif
 #ifdef U2_DIAG
     /* the X frame, FRT ticks of both SH2s together: 8: A rotate /
      * project, B hidden / light; 9: C clip, D list (and chains); 10: E
@@ -418,6 +450,10 @@ static int loop_round(void)
 {
     int drew = 0;
     if (!u2e || !firstframe) {
+#ifdef U2_FLASH
+        if (video_fs_mismatch())
+            dg_fs++;
+#endif
 #ifdef PART_PROF
         u32 v0, p0 = vbl_ticks32(&v0);
 #endif
@@ -531,6 +567,10 @@ static void top_of_frame(void)
         video_flip_wait();
         flip_pending = 0;
     }
+#ifdef U2_FLASH
+    if (pal_pending && dg_run)
+        dg_pal++;
+#endif
     if (pal_pending) {
         demo_dac_upload();
 #ifdef PART_PROF
@@ -722,6 +762,9 @@ int u2e_frame(u32 steps70)
             return 0;
         loop_start();                   /* :367-373 */
         phase = E_RUN;
+#ifdef U2_FLASH
+        dg_run = 1;
+#endif
         loop_round();                   /* firstframe */
         return 0;
     case E_RUN:
@@ -737,6 +780,9 @@ int u2e_frame(u32 steps70)
         for (int a = 0; a < 768; a++)
             fpal[a] = demo_dac[a];
         phase = E_FADEOUT;
+#ifdef U2_FLASH
+        dg_run = 0;
+#endif
         cnt = 0;
         return 0;
     case E_FADEOUT:
