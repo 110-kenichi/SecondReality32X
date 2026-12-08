@@ -809,6 +809,13 @@ int glenz_frame(u32 steps70)
     }
     if (pal_pending) {
         demo_dac_upload();
+#ifdef PART_PROF
+        /* measurement build only: the overlay's colours (text.h) as in
+         * part_lens.c (2026-12-08: the numbers took the picture's colours
+         * 1 and 2 and were hard to read); the picture's 1 and 2 change */
+        static const u16 tp[2] = { COLOR(31, 31, 31), COLOR(0, 0, 8) };
+        video_set_palette(tp, PAL_TEXT_FG, 2);
+#endif
         pal_pending = 0;
     }
     switch (phase) {
