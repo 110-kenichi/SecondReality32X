@@ -29,7 +29,7 @@
 u32 visu_prof_fill;             /* FRT counts filling (both SH2s) */
 u32 visu_prof_units;            /* units the slave did */
 u32 visu_prof_xf;               /* FRT counts rotating / projecting (master) */
-u32 visu_prof_clr;              /* FRT counts waiting for the screen clear */
+u32 visu_prof_clr;              /* (0: the clear is in the fill units) */
 u32 visu_prof_geo;              /* FRT counts drawing the objects (both) */
 u32 visu_prof_sobj;             /* objects the slave drew */
 u32 visu_prof_words;            /* most list words of a fill */
@@ -69,7 +69,7 @@ typedef struct {
     u16 *l0, *lp, *lend;
     int seq;                    /* the master alone: flush when full */
     int ovf;                    /* the list was full: the frame again, seq */
-    int clr;                    /* the master: feed the screen clear */
+    void *uw;                   /* unit_work: this SH2's fill tables */
     int omin, omax;
     u32 xf, nobj;               /* PART_PROF */
     u16 head[UNITS], tail[UNITS], oh[UNITS], ot[UNITS];
@@ -599,21 +599,37 @@ extern u8 _u2_hot_start[], _u2_hot_end[];
 static const u16 *afd;                  /* afilldiv (in the work area) */
 /* the job (written by the master before split_post) */
 static const vctx *job_c[2];
-static const u8 *job_bg;
+static const u8 *job_bg;                /* the gaps: from this picture */
+static u32 job_clear;                   /* or this colour + 1 (0: none) */
 static u32 job_kind;                    /* 0 fill units, 1 objects */
-#ifdef U2_DIAG
-u32 job_var;                            /* 1: row_grd_b (frames by turns) */
-#endif
-static void (*unit_p)(u32 u);
+static void (*unit_p)(u32 u, u32 cpu);
+
+/* The fill of a unit (4 rows) goes near to far: the unit's polygons are
+ * taken last first, and each row keeps the x ranges already drawn
+ * (cov: sorted, apart). A polygon's row writes only the pixels left out
+ * so far; at the end the pixels left get the background (U2A
+ * vid_clearbg) or the clear colour (U2E vid_clear255). Each polygon's
+ * row is one x range (flat: drawfill_nrm, gouraud: drawfill_grd writes
+ * every pixel left..right once), so every pixel gets the value of the
+ * last polygon over it, as the original's drawing in order over the
+ * cleared screen. Too many polygons or ranges for the unit's tables: the
+ * unit is done in order instead (background, then every polygon). */
+#define COV_N  48               /* ranges a row */
+#define RECS_N 256              /* polygons a unit */
+typedef struct {
+    s16 n, full;
+    s16 s[COV_N], e[COV_N];
+} cov_row;
+typedef struct {
+    const u16 *rec[RECS_N];
+    cov_row cov[UNIT_ROWS];
+    int ovf;
+} unit_work;
 
 /* flat span [a, b] (drawfill_nrm :121-176, a <= b): bytes to a 4-byte
  * boundary, then 32-bit words */
 HOTIN void span_flat(volatile u8 *row, int a, int b, u8 c)
 {
-    if (a < 0) a = 0;
-    if (b > 319) b = 319;
-    if (a > b)
-        return;
     volatile u8 *p = row + a, *e = row + b + 1;
     while (((u32)p & 3) && p < e)
         *p++ = c;
@@ -626,104 +642,31 @@ HOTIN void span_flat(volatile u8 *row, int a, int b, u8 c)
         *p++ = c;
 }
 
-
-/* one gouraud row (drawfill_grd :240-522): l, r = edge x, lc, rc colours.
- * The original writes the right end pixel (right even), the left end
- * pixel (left odd), then the 2-pixel blocks between: together every pixel
- * left..right once. Here they are made left to right and written 4 a
- * time (32 bits) where a whole aligned word is inside, else 1 a time. */
-#define EMIT(cv) do {                                                   \
-    u32 c_ = (cv);                                                      \
-    if ((u32)(x - a0) < na) {                                           \
-        w = w << 8 | c_;                                                \
-        if ((x & 3) == 3)                                               \
-            *(volatile u32 *)(row + x - 3) = w;                         \
-    } else if ((unsigned)x < 320)                                       \
-        row[x] = (u8)c_;                                                \
-    x++;                                                                \
-} while (0)
-
-HOTIN void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc)
+/* the background's bytes [a, b] of the row (U2A) */
+HOTIN void span_copy(volatile u8 *row, const u8 *src, int a, int b)
 {
-    s16 ax = r, dx = l;
-    u16 bx = lc, cx = rc;
-    if (ax == dx)
-        return;
-    if (!(ax < dx)) {
-        u16 t = bx; bx = cx; cx = t;
-        s16 s = ax; ax = dx; dx = s;
+    volatile u8 *p = row + a, *e = row + b + 1;
+    const u8 *s = src + a;
+    while (((u32)p & 3) && p < e)
+        *p++ = *s++;
+    while (p + 4 <= e) {
+        *(volatile u32 *)p = *(const u32 *)s;
+        p += 4;
+        s += 4;
     }
-    dx--;
-    u16 color1 = cx, color2 = bx;
-    s16 left = ax, right = dx;
-    u16 lefts = (u16)(left + 1) >> 1;
-    u16 dxr = (u16)(right - 1) >> 1;
-    s16 blocks = (s16)(dxr - lefts + 1);
-    /* the aligned words inside left..right and inside the screen */
-    int xs = left < 0 ? 0 : left, xe = right > 319 ? 319 : right;
-    int a0 = (xs + 3) & ~3, a1 = (xe + 1) & ~3;
-    u32 na = a1 > a0 ? (u32)(a1 - a0) : 0;
-    u32 w = 0;
-    int x = left;
-    if (left & 1)
-        EMIT(color1 >> 8);
-    if (blocks > 0) {
-        u16 diff = (u16)(color1 - color2);
-        s16 adder;
-        if ((s16)diff >= 0)
-            adder = (s16)(u16)(((u32)diff * afd[blocks]) >> 16);
-        else {
-            u16 t = (u16)(((u32)(u16)-diff * afd[blocks]) >> 16);
-            adder = (s16)(u16)-t;
-        }
-        int k = 2 * blocks;
-        if ((adder >= 128 || adder <= -128) && (adder >= 400 || adder <= -400)) {
-            /* gouraud1 (:333-389): 1 pixel steps of adder / 2; pixel
-             * x0 + j has color2 + (k - 1 - j) d */
-            s16 d = adder >> 1;
-            u16 v = (u16)(color2 + (u16)((k - 1) * d));
-            for (int j = 0; j < k; j++) {
-                EMIT(v >> 8);
-                v = (u16)(v - d);
-            }
-        } else if (!(adder >= 128 || adder <= -128) && blocks >= 4) {
-            /* gouraud4 (:450-512): 4 pixel steps of adder * 2; value g
-             * = color2 - d4 + (m - 1 - g) d4, pixel x0 + j has value
-             * (j + sh) >> 2 */
-            s16 d4 = (s16)(adder << 1);
-            int m = (blocks >> 1) + 1;
-            int sh = (lefts & 1) ? 2 : 0;
-            u16 v = (u16)(color2 - d4 + (u16)((m - 1) * d4));
-            for (int j = 0; j < k; j++) {
-                if (j && !((j + sh) & 3))
-                    v = (u16)(v - d4);
-                EMIT(v >> 8);
-            }
-        } else {
-            /* gouraud2 (:393-446): 2 pixel steps of adder; pixels
-             * x0 + 2b, + 1 have color2 + (blocks - 1 - b) adder */
-            u16 v = (u16)(color2 + (u16)((blocks - 1) * adder));
-            for (int b = 0; b < blocks; b++) {
-                EMIT(v >> 8);
-                EMIT(v >> 8);
-                v = (u16)(v - adder);
-            }
-        }
-    }
-    if (!(right & 1))
-        EMIT(color2 >> 8);
+    while (p < e)
+        *p++ = *s++;
 }
-#undef EMIT
 
-#ifdef U2_DIAG
-#define PX(row, x, c) do { if ((unsigned)(x) < 320) (row)[x] = (c); } while (0)
-/* U2_DIAG: the first version, 1 pixel a write */
-HOTIN void row_grd_b(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc)
+/* the pixels [xa, xb] of one gouraud row (drawfill_grd :240-522; l, r =
+ * edge x, lc, rc colours): the right end pixel (right even), the left end
+ * pixel (left odd) and the 2-pixel blocks between, each with the value
+ * the original writes there; 1 pixel a write (2026-12-08 hardware, U2E
+ * p18diag: 4 pixels a 32-bit write averaged 21730 against 18191) */
+HOTIN void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int xa, int xb)
 {
     s16 ax = r, dx = l;
     u16 bx = lc, cx = rc;
-    if (ax == dx)
-        return;
     if (!(ax < dx)) {
         u16 t = bx; bx = cx; cx = t;
         s16 s = ax; ax = dx; dx = s;
@@ -731,10 +674,10 @@ HOTIN void row_grd_b(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc)
     dx--;
     u16 color1 = cx, color2 = bx;
     s16 left = ax, right = dx;
-    if (!(right & 1))
-        PX(row, (u16)right, (u8)(color2 >> 8));
-    if (left & 1)
-        PX(row, (u16)left, (u8)(color1 >> 8));
+    if (!(right & 1) && right >= xa && right <= xb)
+        row[right] = (u8)(color2 >> 8);
+    if ((left & 1) && left >= xa && left <= xb)
+        row[left] = (u8)(color1 >> 8);
     u16 lefts = (u16)(left + 1) >> 1;
     u16 dxr = (u16)(right - 1) >> 1;
     s16 blocks = (s16)(dxr - lefts + 1);
@@ -748,50 +691,65 @@ HOTIN void row_grd_b(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc)
         u16 t = (u16)(((u32)(u16)-diff * afd[blocks]) >> 16);
         adder = (s16)(u16)-t;
     }
-    int x0 = 2 * lefts;
+    int x0 = 2 * lefts, k = 2 * blocks;
+    int j0 = xa - x0, j1 = xb - x0;
+    if (j0 < 0) j0 = 0;
+    if (j1 > k - 1) j1 = k - 1;
+    if (j0 > j1)
+        return;
+    volatile u8 *p = row + x0;
     if (adder >= 128 || adder <= -128) {
         if (adder >= 400 || adder <= -400) {
-            /* gouraud1 (:333-389): 1 pixel steps of adder / 2 */
+            /* gouraud1 (:333-389): 1 pixel steps of adder / 2; pixel
+             * x0 + j: color2 + (k - 1 - j) d */
             s16 d = adder >> 1;
-            int k = 2 * blocks;
-            u16 v = color2;
-            for (int j = k - 1; j >= 0; j--) {
-                PX(row, x0 + j, (u8)(v >> 8));
-                v = (u16)(v + d);
+            u16 v = (u16)(color2 + (u16)((k - 1 - j0) * d));
+            for (int j = j0; j <= j1; j++) {
+                p[j] = (u8)(v >> 8);
+                v = (u16)(v - d);
             }
             return;
         }
     } else if (blocks >= 4) {
         /* gouraud4 (:450-512): 4 pixel steps of adder * 2; the list
-         * starts one step before color2 and has blocks / 2 + 1 values */
+         * starts one step before color2 and has blocks / 2 + 1 values
+         * (value g: color2 - d4 + (m - 1 - g) d4), pixel x0 + j has
+         * value (j + sh) >> 2 */
         s16 d4 = (s16)(adder << 1);
         int m = (blocks >> 1) + 1;
-        u8 buf[2 * 160 / 4 + 2];
-        u16 v = (u16)(color2 - d4);
-        for (int g = m - 1; g >= 0; g--) {
-            buf[g] = (u8)(v >> 8);
-            v = (u16)(v + d4);
-        }
         int sh = (lefts & 1) ? 2 : 0;
-        for (int j = 0; j < 2 * blocks; j++)
-            PX(row, x0 + j, buf[(j + sh) >> 2]);
+        int g = (j0 + sh) >> 2;
+        u16 v = (u16)(color2 - d4 + (u16)((m - 1 - g) * d4));
+        for (int j = j0; j <= j1; j++) {
+            if (j > j0 && !((j + sh) & 3))
+                v = (u16)(v - d4);
+            p[j] = (u8)(v >> 8);
+        }
         return;
     }
-    /* gouraud2 (:393-446): 2 pixel steps of adder */
-    u16 v = color2;
-    for (int b = blocks - 1; b >= 0; b--) {
-        u8 c = (u8)(v >> 8);
-        PX(row, x0 + 2 * b, c);
-        PX(row, x0 + 2 * b + 1, c);
-        v = (u16)(v + adder);
+    /* gouraud2 (:393-446): 2 pixel steps of adder; pixels x0 + 2b, + 1:
+     * color2 + (blocks - 1 - b) adder */
+    u16 v = (u16)(color2 + (u16)((blocks - 1 - (j0 >> 1)) * adder));
+    for (int j = j0; j <= j1; j++) {
+        p[j] = (u8)(v >> 8);
+        if (j & 1)
+            v = (u16)(v - adder);
     }
 }
 
-#undef PX
-#endif
+/* one row's span [a, b] (0..319) of a polygon: its pixels not drawn yet
+ * (cv: 0, all), then the span joins the drawn ranges; 0 when the table
+ * is full (w->ovf) */
+#define SPAN_OUT(xa, xb) do {                                           \
+    if (grd)                                                            \
+        row_grd(row, l, rr, lcv, rcv, (xa), (xb));                      \
+    else                                                                \
+        span_flat(row, (xa), (xb), color);                              \
+} while (0)
 
-/* one polygon (record r), rows b0..b1-1 only */
-HOTIN void fill_poly(const u16 *r, int b0, int b1)
+/* one polygon (record r), rows b0..b1-1 only; w: the unit's ranges (0:
+ * in order, every pixel) */
+HOTIN void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
 {
     int n = r[0];
     int grd = r[2];
@@ -883,40 +841,98 @@ HOTIN void fill_poly(const u16 *r, int b0, int b1)
                 return;
             lx += la;
             rx += ra;
-            if (grd) {
-                lc += lca;
-                rc += rca;
-#ifdef U2_DIAG
-                if (job_var)
-                    row_grd_b(row, (s16)(lx >> 16), (s16)(rx >> 16), lc, rc);
-                else
-#endif
-                row_grd(row, (s16)(lx >> 16), (s16)(rx >> 16), lc, rc);
-            } else {
-                s16 l = (s16)(lx >> 16), rr = (s16)(rx >> 16);
-                if (l == rr)
-                    continue;
-                if (rr < l)
-                    span_flat(row, rr, l - 1, color);
-                else
-                    span_flat(row, l, rr - 1, color);
+            lc += lca;
+            rc += rca;
+            s16 l = (s16)(lx >> 16), rr = (s16)(rx >> 16);
+            u16 lcv = lc, rcv = rc;
+            if (l == rr)
+                continue;
+            int a = rr < l ? rr : l, b = (rr < l ? l : rr) - 1;
+            if (a < 0) a = 0;
+            if (b > 319) b = 319;
+            if (a > b)
+                continue;
+            if (!w) {
+                SPAN_OUT(a, b);
+                continue;
             }
+            cov_row *cv = &w->cov[y - b0];
+            if (cv->full)
+                continue;
+            /* the drawn ranges up to a, the gaps in [a, b], the merge */
+            int cn = cv->n, i = 0;
+            s16 *S = cv->s, *E = cv->e;
+            while (i < cn && E[i] < a - 1)
+                i++;
+            int j = i, xx = a;
+            while (j < cn && S[j] <= b + 1) {
+                if (S[j] > xx && xx <= b)
+                    SPAN_OUT(xx, S[j] - 1 > b ? b : S[j] - 1);
+                if (E[j] + 1 > xx)
+                    xx = E[j] + 1;
+                j++;
+            }
+            if (xx <= b)
+                SPAN_OUT(xx, b);
+            /* ranges i..j-1 touch or overlap [a, b]: one range */
+            int ns = a, ne = b;
+            if (j > i) {
+                if (S[i] < ns) ns = S[i];
+                if (E[j - 1] > ne) ne = E[j - 1];
+            }
+            int d = 1 - (j - i);        /* change of the count */
+            if (cn + d > COV_N) {
+                w->ovf = 1;
+                return;
+            }
+            if (d > 0)
+                for (int t = cn - 1; t >= j; t--) {
+                    S[t + 1] = S[t];
+                    E[t + 1] = E[t];
+                }
+            else if (d < 0)
+                for (int t = j; t < cn; t++) {
+                    S[t + d] = S[t];
+                    E[t + d] = E[t];
+                }
+            S[i] = (s16)ns;
+            E[i] = (s16)ne;
+            cv->n = (s16)(cn + d);
+            if (cv->n == 1 && ns == 0 && ne == 319)
+                cv->full = 1;
         }
     }
 }
+#undef SPAN_OUT
 
-/* unit u: rows 4u..4u+3: the background (U2A, the frame's first job),
- * then the polygons of both lists that reach the unit, in order (the
- * master's list, then the slave's) */
-static HOT void fill_unit(u32 u)
+/* the pixels left of row y (none drawn: all) from the background or the
+ * clear colour */
+HOTIN void gaps_row(volatile u8 *row, int y, const cov_row *cv)
+{
+    int xx = 0;
+    for (int i = 0; i <= (cv ? cv->n : 0); i++) {
+        int s = cv && i < cv->n ? cv->s[i] : 320;
+        if (s > xx) {
+            if (job_bg)
+                span_copy(row, job_bg + y * 320, xx, s - 1);
+            else
+                span_flat(row, xx, s - 1, (u8)(job_clear - 1));
+        }
+        if (cv && i < cv->n)
+            xx = cv->e[i] + 1;
+    }
+}
+
+/* unit u: rows 4u..4u+3 by the SH2 cpu (0 master, 1 slave): the
+ * polygons of both lists that reach the unit (the master's list, then
+ * the slave's: the original's order), drawn last first */
+static HOT void fill_unit(u32 u, u32 cpu)
 {
     int b0 = u * UNIT_ROWS, b1 = b0 + UNIT_ROWS;
-    if (job_bg) {
-        const u32 *s = (const u32 *)(job_bg + b0 * 320);
-        volatile u32 *d = (volatile u32 *)(visu_fb + b0 * 320);
-        for (int i = 0; i < UNIT_ROWS * 320 / 4; i++)
-            d[i] = s[i];
-    }
+    int gaps = job_bg || job_clear;
+    unit_work *w = (unit_work *)ctx[cpu]->uw;
+    int nr = 0;
+    w->ovf = 0;
     for (int c = 0; c < 2; c++) {
         const vctx *x = job_c[c];
         if (!x)
@@ -924,37 +940,48 @@ static HOT void fill_unit(u32 u)
         const u16 *l0 = x->l0;
         for (u32 o = x->head[u]; o != NOLINK; ) {
             const u16 *r = l0 + o;
-            fill_poly(r, b0, b1);
+            if (nr < RECS_N)
+                w->rec[nr] = r;
+            nr++;
             o = r[R_HEAD + u - ((s16)r[4] >> UNIT_SH)];
         }
     }
-}
-
-/* the screen clear of U2E (vid_clear255) by the VDP's fill, 256 words a
- * time (sh/video.c video_fill), fed while the master draws objects */
-#define CLR_BLOCKS (IMG_W * IMG_H / 512)
-static u32 clr_b;
-static u8 clr_c;
-static inline void clr_feed(void)
-{
-    if (clr_b < CLR_BLOCKS && !(MARS_VDP_FBCTL & MARS_VDP_FEN)) {
-        MARS_VDP_FILLEN = 255;
-        MARS_VDP_FILADR = (u16)((IMG_BYTE >> 1) + clr_b * 256);
-        MARS_VDP_FILDAT = (u16)(clr_c << 8 | clr_c);
-        clr_b++;
+    if (nr <= RECS_N) {
+        for (int i = 0; i < UNIT_ROWS; i++)
+            w->cov[i].n = w->cov[i].full = 0;
+        int full = 0;
+        for (int k = nr - 1; k >= 0 && !w->ovf; k--) {
+            fill_poly(w->rec[k], b0, b1, w);
+            if (!(k & 7)) {             /* every row drawn: the rest hidden */
+                full = 1;
+                for (int i = 0; i < UNIT_ROWS; i++)
+                    full &= w->cov[i].full;
+                if (full)
+                    break;
+            }
+        }
+        if (!w->ovf) {
+            if (gaps)
+                for (int i = 0; i < UNIT_ROWS; i++)
+                    gaps_row(visu_fb + (b0 + i) * 320, b0 + i, &w->cov[i]);
+            return;
+        }
     }
-}
-static void clr_finish(void)
-{
-#ifdef PART_PROF
-    u32 t0 = vbl_ticks32(0);
-#endif
-    while (clr_b < CLR_BLOCKS)
-        clr_feed();
-    while (MARS_VDP_FBCTL & MARS_VDP_FEN) ;
-#ifdef PART_PROF
-    visu_prof_clr += vbl_ticks32(0) - t0;
-#endif
+    /* in order: the background, then every polygon */
+    if (gaps)
+        for (int i = 0; i < UNIT_ROWS; i++)
+            gaps_row(visu_fb + (b0 + i) * 320, b0 + i, 0);
+    for (int c = 0; c < 2; c++) {
+        const vctx *x = job_c[c];
+        if (!x)
+            continue;
+        const u16 *l0 = x->l0;
+        for (u32 o = x->head[u]; o != NOLINK; ) {
+            const u16 *r = l0 + o;
+            fill_poly(r, b0, b1, 0);
+            o = r[R_HEAD + u - ((s16)r[4] >> UNIT_SH)];
+        }
+    }
 }
 
 static void ctx_reset(vctx *x)
@@ -1031,9 +1058,6 @@ static void fill_lists(vctx *c0, vctx *c1)
     if (c1)
         diag_list(c1);
 #endif
-    if (ctx[0]->clr)
-        clr_finish();
-    ctx[0]->clr = 0;
     job_c[0] = c0;
     job_c[1] = c1;
 #ifdef PART_PROF
@@ -1041,9 +1065,9 @@ static void fill_lists(vctx *c0, vctx *c1)
 #endif
     job_kind = 0;
     split_post(JOB_U2, 0, 0, UNITS);
-    void (*f)(u32) = unit_p;
-    u32 w = SPLIT(0, 0, UNITS, f(u), );
-    SPLIT_REST(w, UNITS, f(u));
+    void (*f)(u32, u32) = unit_p;
+    u32 w = SPLIT(0, 0, UNITS, f(u, 0), );
+    SPLIT_REST(w, UNITS, f(u, 0));
 #ifdef PART_PROF
     visu_prof_units += w < UNITS ? UNITS - SPLIT_NUM(SPLIT_CT(split_from)) : 0;
     visu_prof_fill += vbl_ticks32(0) - t0;
@@ -1054,7 +1078,8 @@ static void fill_lists(vctx *c0, vctx *c1)
     ctx_reset(c0);
     if (c1)
         ctx_reset(c1);
-    job_bg = 0;
+    job_bg = 0;                         /* later fills: over these */
+    job_clear = 0;
 }
 
 /* draw_polylist's fill call: the clipped polygon P into x's list */
@@ -1150,8 +1175,6 @@ static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f)
     const v_pvlist *pvv = x->pvv;
     u16 *p1 = POLY1;
     for (l += 2; *l; l++) {
-        if (x->clr)
-            clr_feed();
         if (x->ovf)
             return;
         const u8 *s = d + *l;
@@ -1230,8 +1253,8 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
         vctx *x = ctx[1];
         SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), );
     } else {
-        void (*f)(u32) = unit_p;
-        SPLIT(1, tag, UNITS, f(u), );
+        void (*f)(u32, u32) = unit_p;
+        SPLIT(1, tag, UNITS, f(u, 1), );
     }
 }
 
@@ -1239,9 +1262,7 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
 {
     vctx *m = ctx[0], *s = ctx[1];
     job_bg = bg;
-    clr_b = 0;
-    clr_c = c;
-    m->clr = clear;
+    job_clear = clear ? (u32)c + 1 : 0;
 #ifdef PART_PROF
     visu_prof_units = 0;
     visu_prof_fill = 0;
@@ -1293,8 +1314,8 @@ static vctx *ctx_init(u8 *p, u8 *e)
     for (u32 i = 0; i < POLYS_N; i++)
         x->polys[i] = 0;
     x->clipvisfl = 0;
-    x->clr = 0;
-    x->l0 = x->polys + POLYS_N;
+    x->uw = x->polys + POLYS_N;
+    x->l0 = (u16 *)((u8 *)x->uw + ((sizeof(unit_work) + 3) & ~3u));
     x->lend = (u16 *)e;
     ctx_reset(x);
     return x;
@@ -1317,7 +1338,7 @@ void visu_init(void *work, u32 bytes, void *work2, u32 bytes2)
         const u32 *src = (const u32 *)_u2_hot_start;
         for (u32 i = 0; i < (n + 3) / 4; i++)
             code[i] = src[i];
-        unit_p = (void (*)(u32))((u8 *)code + ((u8 *)fill_unit - _u2_hot_start));
+        unit_p = (void (*)(u32, u32))((u8 *)code + ((u8 *)fill_unit - _u2_hot_start));
         rest = (u8 *)(code + (n + 3) / 4);
         cache_purge();
     }

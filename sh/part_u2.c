@@ -325,7 +325,7 @@ extern u32 visu_prof_fill, visu_prof_units, visu_prof_xf, visu_prof_clr,
 /* FRT ticks as 32 bits (sh/vbl.h vbl_ticks32, about 12000 a VBlank) and
  * VBlanks: this frame (R, RV) and the most (X, XV) */
 static u32 prof_r, prof_rv, prof_x, prof_xv;
-static u32 prof_xg, prof_xp, prof_xc, prof_xf;  /* of the X frame */
+static u32 prof_xg, prof_xp, prof_xc, prof_xf, prof_xt, prof_xo, prof_xn;  /* of the X frame */
 #ifdef U2_DIAG
 extern u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
 static u32 prof_xd[4];
@@ -335,7 +335,8 @@ static u32 prof_xd[4];
  * currframe; 3: G drawing the objects (both SH2s), P filling (both);
  * 4: C waiting for the clear, U the slave's units (of 50), O the
  * slave's objects / all; 5: T rotating / projecting (master), K frames
- * drawn again, L most list words; 6, 7: the X frame's G P, C */
+ * drawn again, L most list words; 6, 7: the X frame's G P, T and O / all
+ * (C: 0 now, the clear is in the fill units) */
 static void prof_line(int i, const char *a, u32 va, int na, const char *b,
                       u32 vb, int nb, const char *c, u32 vc, int nc)
 {
@@ -355,6 +356,9 @@ static void prof_show(void)
         prof_xp = visu_prof_fill;
         prof_xc = visu_prof_clr;
         prof_xf = (u32)currframe;
+        prof_xt = visu_prof_xf;
+        prof_xo = visu_prof_sobj;
+        prof_xn = (u32)ordernum;
 #ifdef U2_DIAG
         prof_xd[0] = visu_diag_recs;
         prof_xd[1] = visu_diag_rows;
@@ -368,23 +372,13 @@ static void prof_show(void)
     prof_line(3, "C", visu_prof_clr, 6, " U", visu_prof_units, 2, " O", visu_prof_sobj, 2);
     prof_line(4, "T", visu_prof_xf, 6, " K", visu_prof_redo, 3, " L", visu_prof_words, 5);
     prof_line(5, "G", prof_xg, 7, " P", prof_xp, 7, 0, 0, 0);
-    prof_line(6, "C", prof_xc, 7, 0, 0, 0, 0, 0, 0);
+    prof_line(6, "T", prof_xt, 6, " O", prof_xo, 2, "/", prof_xn, 2);
 #ifdef U2_DIAG
-    /* 8: average P of the frames filled with the new row_grd (A) and
-     * with the first version (B), frames by turns; 9: frames; 10, 11:
-     * the X frame's records, rows; area, gouraud area (/ 10) */
+    /* 8, 9: the X frame's records, rows; area, gouraud area (/ 10) */
     {
-        extern u32 job_var;
-        static u32 sum[2], num[2];
-        sum[job_var] += visu_prof_fill;
-        num[job_var]++;
-        prof_line(7, "A", num[0] ? sum[0] / num[0] : 0, 6,
-                  " B", num[1] ? sum[1] / num[1] : 0, 6, 0, 0, 0);
-        prof_line(8, "N", num[0] + num[1], 5, 0, 0, 0, 0, 0, 0);
-        prof_line(9, "Q", prof_xd[0], 5, " W", prof_xd[1], 5, 0, 0, 0);
-        prof_line(10, "S", prof_xd[2] / 10, 5, " H", prof_xd[3] / 10, 5, 0, 0, 0);
+        prof_line(7, "Q", prof_xd[0], 5, " W", prof_xd[1], 5, 0, 0, 0);
+        prof_line(8, "S", prof_xd[2] / 10, 5, " H", prof_xd[3] / 10, 5, 0, 0, 0);
         visu_diag_recs = visu_diag_rows = visu_diag_area = visu_diag_garea = 0;
-        job_var ^= 1;
     }
 #endif
 }

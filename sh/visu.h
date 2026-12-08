@@ -87,7 +87,7 @@ void visu_cameraangle(u16 a);
  * the two share the rest of work */
 void visu_init(void *work, u32 bytes, void *work2, u32 bytes2);
 /* one SH2's state and buffers (without the list) */
-#define VISU_CTX_BYTES (512 + VISU_MAXV * 16 + VISU_MAXN * 8 + \
+#define VISU_CTX_BYTES (512 + 2048 + VISU_MAXV * 16 + VISU_MAXN * 8 + \
                         VISU_MAXV * 8 + (2 * 104 + 16) * 2)
 /* the least work area visu_init takes (4-byte aligned): afilldiv, the
  * fill code (sh/visu.c, about 4 KB) and both SH2s' parts with 8 KB of
