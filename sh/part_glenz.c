@@ -127,6 +127,10 @@ typedef struct {
     s16 plo[50], phi[50];       /* the last frame's x range with colour */
     u8 track;                   /* lcol kept: from the fade (MAIN.C:544
                                  * frame>700), well before the wipe */
+    u8 rtrack[50];              /* the row still needs lcol: until the
+                                 * wipes end (790) and then while it has
+                                 * stale pixels */
+    s16 scnt[50];               /* stale pixels in the row */
 } gz_work;
 typedef char gz_work_fits[sizeof(gz_work) <= PART_WORK_BYTES ? 1 : -1];
 #define W ((gz_work *)part_work)
@@ -261,6 +265,10 @@ static void main_start(void)    /* MAIN.C:354-379 */
         W->omax[0][y] = W->omax[1][y] = -1;
     }
     W->track = 0;
+    for (int t = 0; t < 50; t++) {
+        W->rtrack[t] = 0;
+        W->scnt[t] = 0;
+    }
     for (int y = 0; y < 50; y++) {      /* no colour yet */
         u32 *l = (u32 *)W->lcol[y];
         for (int i = 0; i < 80; i++) l[i] = 0;
@@ -346,6 +354,7 @@ static void main_step(void)     /* one pass of MAIN.C:418-583 */
         if (!W->track) {        /* lcol from here: all of the rows once */
             W->track = 1;
             for (int t = 0; t < 50; t++) {
+                W->rtrack[t] = 1;
                 W->plo[t] = 0;
                 W->phi[t] = 319;
             }
@@ -359,8 +368,20 @@ static void main_step(void)     /* one pass of MAIN.C:418-583 */
                 W->bg[k] = 0;                       /* both buffers: the row again */
                 W->omin[0][k] = W->omin[1][k] = 0;
                 W->omax[0][k] = W->omax[1][k] = 319;
-                for (int i = 0; i < 40; i++)        /* :556 vram row = 0 */
-                    W->stale[k - 150][i] = 0xFF;
+                /* :556 vram row = 0: stale where the colour is not 0
+                 * (where it is 0, a pixel that changes is drawn and one
+                 * that does not is 0, as without the wipe) */
+                int t = k - 150, c = 0;
+                for (int x = 0; x < 320; x++) {
+                    u8 m = (u8)(1 << (x & 7));
+                    if (W->lcol[t][x]) {
+                        W->stale[t][x >> 3] |= m;
+                        c++;
+                    } else {
+                        W->stale[t][x >> 3] &= (u8)~m;
+                    }
+                }
+                W->scnt[t] = (s16)c;
             }
             if (frame > 785) for (a = 0; a < 16; a++) {
                 r = g = b = 0;
@@ -377,6 +398,9 @@ static void main_step(void)     /* one pass of MAIN.C:418-583 */
         } else if (frame < 795) {
             for (a = 0; a < 48; a++) pal[a] = backpal[a];
         }
+        if (frame >= 790)                   /* no more wipes (:552) */
+            for (int t = 0; t < 50; t++)
+                if (!W->scnt[t]) W->rtrack[t] = 0;
     }
 }
 
@@ -685,7 +709,7 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
         *om0 = (s16)lo;
         *om1 = (s16)hi;
         u8 *lc = 0, *st = 0;
-        if (yrow >= 150 && W->track) {  /* the last frame's range too */
+        if (yrow >= 150 && W->rtrack[yrow - 150]) {    /* last frame's range too */
             int t = yrow - 150;
             lc = W->lcol[t];
             st = W->stale[t];
@@ -709,8 +733,10 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
         for (int i = a >> 2; i <= b >> 2; i++) {
             int x0 = i << 2;
             u32 w;
-            if (lc) {           /* rows 150..199 after the fade began */
+            if (lc && ((st[x0 >> 3] >> (x0 & 7)) & 0xF)) {
+                /* stale pixels in the word: pixel by pixel */
                 w = 0;
+                int t = yrow - 150;
                 for (int x = x0; x < x0 + 4; x++) {
                     while (k < n && ex[k] <= x)
                         col ^= ec[k++];
@@ -718,8 +744,11 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
                     if (lc[x] == (u8)col && (st[x >> 3] & m)) {
                         v = 0;                  /* unchanged since the wipe */
                     } else {
+                        if (st[x >> 3] & m) {
+                            st[x >> 3] &= (u8)~m;
+                            W->scnt[t]--;
+                        }
                         lc[x] = (u8)col;
-                        st[x >> 3] &= (u8)~m;
                         v = (u8)(s ? col | s[x] : col);
                     }
                     w = w << 8 | v;
@@ -738,6 +767,8 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
                 }
                 w = GZ_WORD(w);
             }
+            if (lc)                             /* the colours, a word */
+                ((u32 *)lc)[i] = w;
             d[i] = s ? w | sw[i] : w;
         }
     }
