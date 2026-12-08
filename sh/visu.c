@@ -47,18 +47,13 @@ static s32 projmulx, projmuly, projaddx, projaddy;
 static u16 projaspect;
 static const u16 *avistan;
 
-/* fill units: rows 4u..4u+3 (U2_DIAG mode 3: 8 rows, g_ush) */
-#define UNITS_MAX 50
-#ifdef U2_DIAG
-static u32 g_ush = 2;
-#define UNIT_SH   g_ush
-#define UNIT_ROWS_MAX 8
-#else
-#define UNIT_SH   2
-#define UNIT_ROWS_MAX 4
-#endif
+/* fill units: rows 8u..8u+7 (2026-12-08 hardware p18diag: 8-row units
+ * filled in 17% less time than 4-row ones) */
+#define UNIT_SH   3
 #define UNIT_ROWS (1 << UNIT_SH)
 #define UNITS     (200 >> UNIT_SH)
+/* words a unit after a record's first: its edge walk state (rec_snaps) */
+#define SNAP_W    9
 #define NOLINK    0xFFFF
 
 /* One SH2's drawing state (both SH2s draw objects, sh/visu.c below):
@@ -81,7 +76,7 @@ typedef struct {
     int omin, omax;
     u32 xf, nobj;               /* PART_PROF */
     u32 g_hl, g_clip, g_add;    /* U2_DIAG: FRT ticks */
-    u16 head[UNITS_MAX], tail[UNITS_MAX], oh[UNITS_MAX], ot[UNITS_MAX];
+    u16 head[UNITS], tail[UNITS], oh[UNITS], ot[UNITS];
 } vctx;
 static vctx *ctx[2];
 
@@ -633,7 +628,7 @@ static u32 diag_frames;
 #endif
 static void (*unit_p)(u32 u, u32 cpu);
 
-/* The fill of a unit (4 rows) goes near to far: the unit's polygons are
+/* The fill of a unit (8 rows) goes near to far: the unit's polygons are
  * taken last first, and each row keeps the x ranges already drawn
  * (cov: sorted, apart). A polygon's row writes only the pixels left out
  * so far; at the end the pixels left get the background (U2A
@@ -651,7 +646,7 @@ typedef struct {
 } cov_row;
 typedef struct {
     const u16 *rec[RECS_N];
-    cov_row cov[UNIT_ROWS_MAX];
+    cov_row cov[UNIT_ROWS];
     int ovf;
     int inorder;                /* every pixel, no ranges */
     int dm;                     /* U2_DIAG: the frame's mode */
@@ -790,104 +785,229 @@ static HOTFILL void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int 
     WT1; \
 } while (0)
 
+/* A polygon's edge walk (poly_nrm / poly_grd's side reloads, above): the
+ * two sides' x (16.16) and colour sums for the rows before cury, their
+ * adds, the rows left on each side's edge, the sides' lower vertices */
+typedef struct {
+    s32 lx, la, rx, ra;
+    u16 lc, lca, rc, rca;
+    s16 lhig, rhig, cury;
+    int si, di;
+} edge_st;
+
+/* a record's arrays (list_add's layout) */
+typedef struct {
+    int n, grd;
+    const s16 *X, *Y;
+    const u16 *GR, *SX;
+    const s16 *SG;
+    u16 *snap;                  /* (nu - 1) * SNAP_W words */
+} rec_v;
+
+HOTIN int rec_units(const u16 *r)
+{
+    return (((s16)r[5] - 1) >> UNIT_SH) - ((s16)r[4] >> UNIT_SH) + 1;
+}
+
+HOTIN void rec_view(const u16 *r, rec_v *v)
+{
+    int n = r[0], nu = rec_units(r);
+    v->n = n;
+    v->grd = r[2];
+    v->snap = (u16 *)r + R_HEAD + nu;
+    v->X = (const s16 *)(v->snap + SNAP_W * (nu - 1));
+    v->Y = v->X + n;
+    v->GR = (const u16 *)(v->Y + n);
+    v->SX = v->GR + (v->grd ? n : 0);
+    v->SG = (const s16 *)v->SX + 2 * n;
+}
+
+/* the walk at the polygon's top vertex (the first reloads come next) */
+HOTIN void edge_top(edge_st *e, const u16 *r)
+{
+    e->si = e->di = r[3];
+    e->cury = (s16)r[4];
+    e->lhig = e->rhig = 0;
+    e->lx = e->la = e->rx = e->ra = 0;
+    e->lc = e->lca = e->rc = e->rca = 0;
+}
+
+/* the side reloads at cury, then the rows to the next reload (-1: the
+ * polygon ends here) */
+HOTIN int edge_seg(edge_st *e, const rec_v *v)
+{
+    const s16 *X = v->X, *Y = v->Y;
+    int omax = v->n - 1;
+    if (Y[e->si] == e->cury) {          /* left side reload */
+        int si = e->si, b;
+        u16 h;
+        for (;;) {
+            b = si - 1;
+            if (b < 0) b = omax;
+            if ((u16)Y[b] < (u16)Y[si])
+                return -1;              /* turned upwards: end */
+            h = (u16)(Y[b] - Y[si]);
+            if (h)
+                break;
+            si = b;
+        }
+        e->lhig = (s16)h;
+        if (v->grd) {
+            e->lc = v->GR[si];
+            e->lca = (u16)v->SG[b];     /* edge b: b .. si */
+        }
+        e->lx = (s32)((u32)X[si] << 16 | 0x8000);
+        e->la = (s32)((u32)v->SX[2 * b] << 16 | v->SX[2 * b + 1]);
+        e->si = b;
+    }
+    if (Y[e->di] == e->cury) {          /* right side reload */
+        int di = e->di, b;
+        u16 h;
+        for (;;) {
+            b = di + 1;
+            if (b > omax) b = 0;
+            if ((u16)Y[b] < (u16)Y[di])
+                return -1;
+            h = (u16)(Y[b] - Y[di]);
+            if (h)
+                break;
+            di = b;
+        }
+        e->rhig = (s16)h;
+        if (v->grd) {
+            e->rc = v->GR[di];
+            e->rca = (u16)v->SG[di];    /* edge di: di .. b */
+        }
+        e->rx = (s32)((u32)X[di] << 16 | 0x8000);
+        e->ra = (s32)((u32)v->SX[2 * di] << 16 | v->SX[2 * di + 1]);
+        e->di = b;
+    }
+    return e->lhig < e->rhig ? e->lhig : e->rhig;
+}
+
+/* k rows of the walk without drawing (k <= the segment's rows) */
+HOTIN void edge_skip(edge_st *e, int k)
+{
+    e->lx += (s32)((u32)e->la * (u32)k);
+    e->rx += (s32)((u32)e->ra * (u32)k);
+    e->lc = (u16)(e->lc + e->lca * k);
+    e->rc = (u16)(e->rc + e->rca * k);
+    e->lhig -= k;
+    e->rhig -= k;
+    e->cury += k;
+}
+
+/* Each unit after the polygon's first starts from the walk's state at its
+ * first row, written here at list_add (SNAP_W words a unit: lx, rx as
+ * hi / lo, lc, rc, lhig, rhig, si << 8 | di; si 0xFF: the polygon has
+ * ended), so that no unit walks the edges from the top again (2026-12-08
+ * hardware p18diag: the edge walks and the lists took 36% of the fill,
+ * 8-row units 17% less than 4-row ones) */
+HOTIN void rec_snaps(u16 *r)
+{
+    rec_v v;
+    rec_view(r, &v);
+    int nu = rec_units(r);
+    if (nu < 2)
+        return;
+    edge_st e;
+    edge_top(&e, r);
+    int u0 = (s16)r[4] >> UNIT_SH, end = 0;
+    u16 *q = v.snap;
+    for (int k = 1; k < nu; k++, q += SNAP_W) {
+        s16 t = (s16)((u0 + k) << UNIT_SH);
+        while (!end && e.cury < t) {
+            int cnt = edge_seg(&e, &v);
+            if (cnt < 0) {
+                end = 1;
+                break;
+            }
+            edge_skip(&e, cnt < t - e.cury ? cnt : t - e.cury);
+        }
+        q[0] = (u16)((u32)e.lx >> 16);
+        q[1] = (u16)e.lx;
+        q[2] = (u16)((u32)e.rx >> 16);
+        q[3] = (u16)e.rx;
+        q[4] = e.lc;
+        q[5] = e.rc;
+        q[6] = (u16)e.lhig;
+        q[7] = (u16)e.rhig;
+        q[8] = (u16)(end ? 0xFF00 : (e.si << 8 | e.di));
+    }
+}
+
+/* the walk at the first row of the polygon's k-th unit (k >= 1); 0: the
+ * polygon has ended before */
+HOTIN int edge_unit(edge_st *e, const rec_v *v, const u16 *r, int k)
+{
+    const u16 *q = v->snap + SNAP_W * (k - 1);
+    if ((q[8] >> 8) == 0xFF)
+        return 0;
+    e->si = q[8] >> 8;
+    e->di = q[8] & 0xFF;
+    int dr = e->di == 0 ? v->n - 1 : e->di - 1;     /* the right edge */
+    e->lx = (s32)((u32)q[0] << 16 | q[1]);
+    e->rx = (s32)((u32)q[2] << 16 | q[3]);
+    e->lc = q[4];
+    e->rc = q[5];
+    e->lhig = (s16)q[6];
+    e->rhig = (s16)q[7];
+    e->cury = (s16)((((s16)r[4] >> UNIT_SH) + k) << UNIT_SH);
+    e->la = (s32)((u32)v->SX[2 * e->si] << 16 | v->SX[2 * e->si + 1]);
+    e->ra = (s32)((u32)v->SX[2 * dr] << 16 | v->SX[2 * dr + 1]);
+    e->lca = e->rca = 0;
+    if (v->grd) {
+        e->lca = (u16)v->SG[e->si];
+        e->rca = (u16)v->SG[dr];
+    }
+    return 1;
+}
+
 /* one polygon (record r), rows b0..b1-1 only; w: the unit's ranges
  * (w->inorder: every pixel) */
 static HOTFILL void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
 {
-    int n = r[0];
-    int grd = r[2];
-    const s16 *X = (const s16 *)r + R_HEAD + 1 +
-                   (((s16)r[5] - 1) >> UNIT_SH) - ((s16)r[4] >> UNIT_SH);
-    const s16 *Y = X + n;
-    const u16 *GR = (const u16 *)(Y + n);
-    const u16 *SX = (const u16 *)(Y + n) + (grd ? n : 0);
-    const s16 *SG = (const s16 *)SX + 2 * n;
-    int omax = n - 1;
-    int si = r[3], di = r[3];
-    s16 cury = (s16)r[4];
+    rec_v v;
+    rec_view(r, &v);
+    int grd = v.grd;
     u8 color = (u8)r[1];
-    s16 lhig = 0, rhig = 0;
-    s32 lx = 0, la = 0, rx = 0, ra = 0;
-    u16 lc = 0, lca = 0, rc = 0, rca = 0;
-    int y = cury;
+    edge_st e;
+    int k = (b0 >> UNIT_SH) - ((s16)r[4] >> UNIT_SH);
+#ifdef U2_DIAG
+    if (w->dm == 3)                     /* mode 3: from the top */
+        k = 0;
+#endif
+    if (k <= 0)
+        edge_top(&e, r);
+    else if (!edge_unit(&e, &v, r, k))
+        return;
     for (;;) {
-        if (Y[si] == cury) {            /* left side reload */
-            int b;
-            u16 h;
-            for (;;) {
-                b = si - 1;
-                if (b < 0) b = omax;
-                if ((u16)Y[b] < (u16)Y[si])
-                    return;             /* turned upwards: end */
-                h = (u16)(Y[b] - Y[si]);
-                if (h)
-                    break;
-                si = b;
-            }
-            lhig = (s16)h;
-            if (grd) {
-                lc = GR[si];
-                lca = (u16)SG[b];       /* edge b: b .. si */
-            }
-            lx = (s32)((u32)X[si] << 16 | 0x8000);
-            la = (s32)((u32)SX[2 * b] << 16 | SX[2 * b + 1]);
-            si = b;
-        }
-        if (Y[di] == cury) {            /* right side reload */
-            int b;
-            u16 h;
-            for (;;) {
-                b = di + 1;
-                if (b > omax) b = 0;
-                if ((u16)Y[b] < (u16)Y[di])
-                    return;
-                h = (u16)(Y[b] - Y[di]);
-                if (h)
-                    break;
-                di = b;
-            }
-            rhig = (s16)h;
-            if (grd) {
-                rc = GR[di];
-                rca = (u16)SG[di];      /* edge di: di .. b */
-            }
-            rx = (s32)((u32)X[di] << 16 | 0x8000);
-            ra = (s32)((u32)SX[2 * di] << 16 | SX[2 * di + 1]);
-            di = b;
-        }
-        s16 cnt = lhig < rhig ? lhig : rhig;
-        lhig -= cnt;
-        rhig -= cnt;
-        cury += cnt;
+        int y = e.cury;
         if (y >= b1)
             return;
-        if (y + cnt <= b0) {            /* above the unit: the same sums */
-            lx += (s32)((u32)la * (u32)cnt);
-            rx += (s32)((u32)ra * (u32)cnt);
-            lc = (u16)(lc + lca * cnt);
-            rc = (u16)(rc + rca * cnt);
-            y += cnt;
+        int cnt = edge_seg(&e, &v);
+        if (cnt < 0)
+            return;
+        if (y + cnt <= b0) {            /* above the unit (mode 3) */
+            edge_skip(&e, cnt);
             continue;
         }
 #ifdef U2_DIAG
         if (w->dm == 2) {               /* mode 2: the edges only */
-            lx += (s32)((u32)la * (u32)cnt);
-            rx += (s32)((u32)ra * (u32)cnt);
-            lc = (u16)(lc + lca * cnt);
-            rc = (u16)(rc + rca * cnt);
-            y += cnt;
+            edge_skip(&e, cnt);
             continue;
         }
 #endif
-        if (y < b0) {
-            int k = b0 - y;
-            lx += (s32)((u32)la * (u32)k);
-            rx += (s32)((u32)ra * (u32)k);
-            lc = (u16)(lc + lca * k);
-            rc = (u16)(rc + rca * k);
-            cnt -= k;
+        if (y < b0) {                   /* (mode 3) */
+            edge_skip(&e, b0 - y);
+            cnt -= b0 - y;
             y = b0;
         }
+        e.lhig -= cnt;                  /* the segment's rest */
+        e.rhig -= cnt;
+        e.cury += cnt;
+        s32 lx = e.lx, la = e.la, rx = e.rx, ra = e.ra;
+        u16 lc = e.lc, lca = e.lca, rc = e.rc, rca = e.rca;
         volatile u8 *row = visu_fb + (s32)y * 320;
         for (; cnt > 0; cnt--, y++, row += 320) {
             if (y >= b1)
@@ -954,6 +1074,10 @@ static HOTFILL void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
             if (cv->n == 1 && ns == 0 && ne == 319)
                 cv->full = 1;
         }
+        e.lx = lx;
+        e.rx = rx;
+        e.lc = lc;
+        e.rc = rc;
     }
 }
 #undef SPAN_OUT
@@ -976,7 +1100,7 @@ static HOTFILL void gaps_row(volatile u8 *row, int y, const cov_row *cv)
     }
 }
 
-/* unit u: rows 4u..4u+3 by the SH2 cpu (0 master, 1 slave): the
+/* unit u: rows 8u..8u+7 by the SH2 cpu (0 master, 1 slave): the
  * polygons of both lists that reach the unit (the master's list, then
  * the slave's: the original's order), drawn last first */
 static HOTFILL void fill_unit(u32 u, u32 cpu)
@@ -992,7 +1116,8 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
     w->inorder = 0;
 #ifdef U2_DIAG
     /* the frame's mode (visu_diag_mode): 1 no pixels written, 2 the
-     * edges only (no rows), 3 units of 8 rows (g_ush) */
+     * edges only (no rows), 3 each unit walks the edges from the top
+     * (not from rec_snaps' state) */
     w->dm = (int)job_dmode;
     if (w->dm == 1 || w->dm == 2)
         gaps = 0;
@@ -1065,9 +1190,9 @@ static void ctx_reset(vctx *x)
 {
     x->lp = x->l0;
     x->ovf = 0;
-    for (int u = 0; u < UNITS_MAX; u++)
+    for (int u = 0; u < UNITS; u++)
         x->head[u] = x->tail[u] = x->oh[u] = NOLINK;
-    x->omin = UNITS_MAX;
+    x->omin = UNITS;
     x->omax = -1;
 }
 
@@ -1098,7 +1223,7 @@ static HOTF void object_end(vctx *x, int before)
         }
         x->oh[u] = NOLINK;
     }
-    x->omin = UNITS_MAX;
+    x->omin = UNITS;
     x->omax = -1;
 }
 
@@ -1114,7 +1239,7 @@ static void diag_list(const vctx *x)
     for (const u16 *r = x->l0; r < x->lp; ) {
         int n = r[0], grd = r[2];
         int nu = (((s16)r[5] - 1) >> UNIT_SH) - ((s16)r[4] >> UNIT_SH) + 1;
-        const s16 *X = (const s16 *)r + R_HEAD + nu, *Y = X + n;
+        const s16 *X = (const s16 *)r + R_HEAD + nu + SNAP_W * (nu - 1), *Y = X + n;
         s32 a2 = 0;
         for (int i = 0; i < n; i++) {
             int j = i + 1 == n ? 0 : i + 1;
@@ -1126,7 +1251,7 @@ static void diag_list(const vctx *x)
         visu_diag_area += (u32)a2 / 2;
         if (grd)
             visu_diag_garea += (u32)a2 / 2;
-        r += R_HEAD + nu + n * (grd ? 3 : 2) + 2 * n + (grd ? n : 0);
+        r += R_HEAD + nu + SNAP_W * (nu - 1) + n * (grd ? 3 : 2) + 2 * n + (grd ? n : 0);
     }
 }
 #endif
@@ -1183,7 +1308,7 @@ static HOTF void list_add(vctx *x, const u16 *P)
         return;                         /* height zero, nothing to do */
     int u0 = dx >> UNIT_SH, u1 = (bp - 1) >> UNIT_SH;
     int nu = u1 - u0 + 1;
-    if (x->lp + R_HEAD + nu + 6 * n > x->lend) {
+    if (x->lp + R_HEAD + nu + SNAP_W * (nu - 1) + 6 * n > x->lend) {
         if (!x->seq) {
             x->ovf = 1;                 /* the frame again by the master */
             return;
@@ -1212,6 +1337,7 @@ static HOTF void list_add(vctx *x, const u16 *P)
     }
     if (u0 < x->omin) x->omin = u0;
     if (u1 > x->omax) x->omax = u1;
+    q += SNAP_W * (nu - 1);             /* rec_snaps, below */
     for (int i = 0; i < n; i++) q[i] = P[P_X(i)];
     q += n;
     for (int i = 0; i < n; i++) q[i] = P[P_Y(i)];
@@ -1244,6 +1370,7 @@ static HOTF void list_add(vctx *x, const u16 *P)
             sg[k] = (u16)g;
     }
     x->lp = sg + (grd ? n : 0);
+    rec_snaps(r);
 }
 
 /* _draw_polylist (ADRAW.ASM:437-604), v / pv / n: x's vrot, pvv, nrot */
@@ -1386,7 +1513,6 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
 #endif
 #ifdef U2_DIAG
     job_dmode = visu_diag_mode = diag_frames++ & 3;
-    g_ush = job_dmode == 3 ? 3 : 2;
 #endif
     m->seq = s->seq = 0;
     job_obj = obj;
@@ -1501,6 +1627,5 @@ void visu_init(void *work, u32 bytes, void *work2, u32 bytes2)
     job_bg = 0;
 #ifdef U2_DIAG
     diag_frames = 0;
-    g_ush = 2;
 #endif
 }

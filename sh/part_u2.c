@@ -338,8 +338,8 @@ extern u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at,
            visu_diag_fill_bytes, visu_diag_mode;
 static u32 prof_xd[6];
 /* P by the frames' fill mode (sh/visu.c fill_unit, by turns): 0 as
- * always, 1 no pixels written, 2 the edges only (no rows), 3 units of 8
- * rows; no span timing */
+ * always, 1 no pixels written, 2 the edges only (no rows), 3 every unit
+ * walks the edges from the top (as before rec_snaps); no span timing */
 static u32 prof_msum[4], prof_mn[4], prof_xm;
 #endif
 /* (lines of 20 characters at most: the text is cut at x 320)
