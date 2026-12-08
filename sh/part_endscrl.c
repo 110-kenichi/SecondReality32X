@@ -143,7 +143,7 @@ static void do_scroll(void)     /* C++:45-98 */
         shown++;
     }
     src_lines++;
-    line = (line + 1) % height;              /* C++:82-90 */
+    line = line + 1 - hw_div(line + 1, height) * height;   /* C++:82-90: (line + 1) % height */
     if (textline[0] == '%')
         tptr = text;
 }

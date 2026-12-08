@@ -1304,7 +1304,7 @@ static void clipm(s16 *v1, s16 v2, s16 *w1, s16 w2, s16 wl)
 {
     s16 c = W(w2 - *w1);
     if (c)
-        *v1 = W(*v1 + W((s32)W(v2 - *v1) * W(wl - *w1) / c));
+        *v1 = W(*v1 + W(hw_div((s32)W(v2 - *v1) * W(wl - *w1), c)));
     *w1 = wl;
 }
 
@@ -1909,7 +1909,7 @@ int techno_frame(u32 s)
                     tr_ripplep = 1024;
                 else
                     tr_ripplep = tr_ripplep * 5 / 4;
-                d_xpos = 320 + sint[tr_ripple & 1023] / tr_ripplep;
+                d_xpos = 320 + hw_div(sint[tr_ripple & 1023], tr_ripplep);
                 tr_ripple = W(tr_ripple + tr_ripplep + 100);
                 break;
             }

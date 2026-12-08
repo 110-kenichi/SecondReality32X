@@ -13,8 +13,51 @@
 #include "demo.h"
 #include "parts.h"
 #include "sound_ipc.h"
+#include "job.h"
 
 int test_main(void);
+
+/* ---- the parts' overlays (sh/sh.ld) ----
+ * A part's code, constants and initialized data run from SDRAM at
+ * __ovl_code, its .bss at __ovlb: copied / cleared when it starts
+ * (2026-12-08: with all of them in SDRAM at once there was no room, and
+ * the parts' frame code ran from ROM; ROM code is slow, sh/hw.h). */
+extern u8 _ovl_code[], _ovlb[], _ovlb_end[], _ovl_rom[];   /* (C names: one _ less) */
+#define OVL_SYM(g) extern u8 _load_start_ovl_##g[], _load_stop_ovl_##g[];
+OVL_SYM(alku) OVL_SYM(beglogo) OVL_SYM(coman) OVL_SYM(cred) OVL_SYM(endlogo)
+OVL_SYM(endscrl) OVL_SYM(glenz) OVL_SYM(jplogo) OVL_SYM(lens) OVL_SYM(minvball)
+OVL_SYM(mntscrl) OVL_SYM(pam) OVL_SYM(panic) OVL_SYM(plz) OVL_SYM(rayscrl)
+OVL_SYM(techno) OVL_SYM(tunneli) OVL_SYM(u2)
+#define OVL(g) { _load_start_ovl_##g, _load_stop_ovl_##g }
+static const struct { const u8 *s, *e; } ovl[PART_COUNT] = {
+    [PART_ALKU] = OVL(alku),        [PART_U2A] = OVL(u2),
+    [PART_PAM] = OVL(pam),          [PART_BEGLOGO] = OVL(beglogo),
+    [PART_GLENZ] = OVL(glenz),      [PART_TUNNELI] = OVL(tunneli),
+    [PART_TECHNO] = OVL(techno),    [PART_PANIC] = OVL(panic),
+    [PART_MNTSCRL] = OVL(mntscrl),  [PART_LNSZOOM] = OVL(lens),
+    [PART_PLZPART] = OVL(plz),      [PART_MINVBALL] = OVL(minvball),
+    [PART_RAYSCRL] = OVL(rayscrl),  [PART_3DSINFLD] = OVL(coman),
+    [PART_JPLOGO] = OVL(jplogo),    [PART_ENDLOGO] = OVL(endlogo),
+    [PART_ENDSCRL] = OVL(endscrl),  [PART_U2E] = OVL(u2),
+    [PART_CRED] = OVL(cred),
+};
+
+static void part_load(u32 part)
+{
+    /* the LMAs count from the start of ROM (sh/sh.ld __ovl_rom) */
+    const u32 *s = (const u32 *)((u32)ovl[part].s + (u32)_ovl_rom);
+    u32 n = (u32)(ovl[part].e - ovl[part].s) / 4;
+    u32 *d = (u32 *)_ovl_code;
+    for (u32 i = 0; i < n; i++)
+        d[i] = s[i];
+    u32 *b = (u32 *)_ovlb;
+    n = (u32)(_ovlb_end - _ovlb) / 4;
+    for (u32 i = 0; i < n; i++)
+        b[i] = 0;
+    cache_purge();                      /* (write-through: for safety) */
+    job_post(JOB_PURGE, 0, 0);          /* the slave drops the old part's lines */
+    job_wait();
+}
 
 static const part_def parts[PART_COUNT] = {
     [PART_ALKU]    = { "ALKU",    alku_init,    alku_frame },
@@ -176,6 +219,7 @@ int m_main(void)
         if (!p->init)                           /* not ported yet: stop here */
             break;
         demo_first = run_order[i] == START_PART;
+        part_load(run_order[i]);
         p->init();
         u32 last = g_vbl.count, acc = 0;
         for (;;) {

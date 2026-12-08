@@ -650,8 +650,8 @@ static void rotate(void)                /* VECT.C:180-201 */
         s16 yy = rot1(x, y, z, cyx, cyy, cyz, ty);
         s16 zz = rot1(x, y, z, czx, czy, czz, dis);
         pxx[a] = xx; pyy[a] = yy; pzz[a] = zz;
-        pxxx[a] = w16((s32)xx * 256 / zz + 160 + 160);
-        pyyy[a] = w16((s32)yy * 142 / zz + 66);
+        pxxx[a] = w16(hw_div((s32)xx * 256, zz) + 160 + 160);
+        pyyy[a] = w16(hw_div((s32)yy * 142, zz) + 66);
     }
 }
 
@@ -1111,12 +1111,12 @@ static void edge1(const s16 (*pn)[2], int s, int d)   /* PLZFILL.C:101-108 */
     s32 dx = pn[d][0] - pn[s][0], dy = pn[d][1] - pn[s][1];
     if (dy == 0)
         dy++;
-    eb.ax1 = (s32)(65536 * dx) / dy;
+    eb.ax1 = hw_div(65536 * dx, dy);
     eb.xx1 = (s32)((u32)(s32)pn[s][0] << 16) + 0x8000;
     eb.txx1 = ((s32)txt[s][0] << 16) + 0x8000;
     eb.txy1 = ((s32)txt[s][1] << 16) + 0x8000;
-    eb.tax1 = (s32)(65536 * (txt[d][0] - txt[s][0])) / dy;
-    eb.tay1 = (s32)(65536 * (txt[d][1] - txt[s][1])) / dy;
+    eb.tax1 = hw_div(65536 * (txt[d][0] - txt[s][0]), dy);
+    eb.tay1 = hw_div(65536 * (txt[d][1] - txt[s][1]), dy);
 }
 
 static void edge2(const s16 (*pn)[2], int s, int d)   /* :110-117 */
@@ -1124,12 +1124,12 @@ static void edge2(const s16 (*pn)[2], int s, int d)   /* :110-117 */
     s32 dx = pn[d][0] - pn[s][0], dy = pn[d][1] - pn[s][1];
     if (dy == 0)
         dy++;
-    eb.ax2 = (s32)(65536 * dx) / dy;
+    eb.ax2 = hw_div(65536 * dx, dy);
     eb.xx2 = (s32)((u32)(s32)pn[s][0] << 16) + 0x8000;
     eb.txx2 = ((s32)txt[s][0] << 16) + 0x8000;
     eb.txy2 = ((s32)txt[s][1] << 16) + 0x8000;
-    eb.tax2 = (s32)(65536 * (txt[d][0] - txt[s][0])) / dy;
-    eb.tay2 = (s32)(65536 * (txt[d][1] - txt[s][1])) / dy;
+    eb.tax2 = hw_div(65536 * (txt[d][0] - txt[s][0]), dy);
+    eb.tay2 = hw_div(65536 * (txt[d][1] - txt[s][1]), dy);
 }
 
 /* do_poly (PLZFILL.C:82-176): its do_block calls as blocks of face p */

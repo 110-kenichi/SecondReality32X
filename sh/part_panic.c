@@ -101,7 +101,7 @@ static int src_line(int f, int r)
         return r >= 75 && r < 125 ? (r - 75) * 8 : -1;
     if (f < F_LINE) {
         int a = squash_a[f - 3], b = r - 100 + a / 2;
-        return b >= 0 && b < a ? 400 * b / a : -1;
+        return b >= 0 && b < a ? hw_div(400 * b, a) : -1;
     }
     return r == 100 ? -2 : -1;
 }

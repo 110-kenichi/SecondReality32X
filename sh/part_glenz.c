@@ -205,7 +205,7 @@ static int bounce_step(void)    /* one pass of :318-351; 1 at the break */
     y = yy / 16;
     y1 = 130 + y / 2;
     y2 = 130 + y * 3 / 2;
-    if (y2 != y1) bb = 25600 / (y2 - y1);
+    if (y2 != y1) bb = hw_div(25600, y2 - y1);
     for (ry = y1 - 4; ry < y1; ry++)
         if (ry <= 199) W->rowsrc[ry] = 0;
     for (c = 0; ry < y2; ry++, c += bb)
@@ -328,7 +328,7 @@ static void main_step(void)     /* one pass of MAIN.C:418-583 */
             ypos += yposa / 40;
             if (ypos > -300) {
                 ypos -= yposa / 40;
-                yposa = (s16)(-yposa * boingm) / boingd;    /* 16-bit int */
+                yposa = hw_div((s16)(-yposa * boingm), boingd);    /* 16-bit int */
                 boingm += 2; boingd++;
             }
             if (ypos > -900 && yposa > 0) {
