@@ -1377,6 +1377,9 @@ static HOTF void list_add(vctx *x, const u16 *P)
             sg[k] = (u16)g;
     }
     x->lp = sg + (grd ? n : 0);
+#ifdef U2_DIAG
+    if (job_dmode != 3)                 /* p18diag modes 2, 3: the old way */
+#endif
     rec_snaps(r);
 }
 
@@ -1543,11 +1546,13 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     }
     int fixed = 1;
 #ifdef U2_DIAG
-    /* by turns: 0 the parts above, 1 as before (each SH2 takes the next
-     * object until they meet) */
-    visu_diag_mode = diag_frames++ & 1;
-    fixed = visu_diag_mode == 0;
-    job_dmode = 0;                      /* the fill as always */
+    /* by turns, modes 0..3: bit 0 the sharing as before (each SH2
+     * takes the next object until they meet), bit 1 the old edge walk
+     * (no rec_snaps in list_add, every unit walks from the top): 0 all
+     * new, 3 all old */
+    visu_diag_mode = diag_frames++ & 3;
+    fixed = !(visu_diag_mode & 1);
+    job_dmode = (visu_diag_mode & 2) ? 3 : 0;   /* fill_unit's mode 3 */
     s->g_cpu = 0;
     u16 tg = frt_read();
 #endif
