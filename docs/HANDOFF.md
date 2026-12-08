@@ -15,13 +15,12 @@ SH2 2 基で描画。詳細は `docs/design.md`。
 
 | もの | 場所 | 使い方 |
 |---|---|---|
-| このリポジトリ | https://github.com/110-kenichi/SecondReality32X (非公開、ブランチ `main`) | 作業・push 先 |
+| このリポジトリ | https://github.com/110-kenichi/SecondReality32X (公開、ブランチ `main`) | 作業・push 先 |
 | 原作ソース | 公開の Amiga 版リポジトリ https://github.com/110-kenichi/SecondReality-AGA の `reference/SecondReality/` (ローカルでは `D:\OpenCode\SecondReality-A1200`) | 値・処理の根拠 (ファイル名と行番号) |
 | C++ 版 | https://github.com/XorJS/SecondRealityPlusPlus (`Parts/...cpp`、`main.cpp`) | 値・処理の根拠 |
 | Amiga (A1200) 版 | 上の公開リポジトリの `src/m2/` | 参考実装。性能の工夫と実機で起きたことの記録。数値の根拠にはしない |
 
-**公開の Amiga 版リポジトリに、この 32X 移植の存在が分かる内容を push しない**
-(このリポジトリは非公開)。Amiga 版の改善候補は Amiga 版のファイル名と行番号だけで
+**Amiga 版リポジトリに 32X の作業を push しない** (別のリポジトリ)。Amiga 版の改善候補は Amiga 版のファイル名と行番号だけで
 `SecondReality-AGA/docs/IMPROVEMENTS.md` に書いてある (`docs/amiga-improvements.md`)。
 
 ## 2. ユーザーとの進め方

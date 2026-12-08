@@ -8,9 +8,7 @@ Future Crew・原作者・SEGA とは関係ありません。
 (68000 がシーケンス、スレーブ SH2 が PWM で合成)。描画は SH2 2 基で分担。
 NTSC 60Hz、320x200 8bpp。
 
-ライセンス: `LICENSE.txt`。原作のソースとデータ (https://github.com/mtuomi/SecondReality) と
-同じく Unlicense。第三者のコード (marsdev 由来の起動コード、SEGA の 32X 起動プログラム) は
-`LICENSE.txt` の 4。
+ライセンスは下の「ライセンス」。
 
 作業を引き継ぐときは `docs/HANDOFF.md` から読む。作業ルールは `AGENTS.md`、
 設計は `docs/design.md`、移植の計画は `docs/parts.md`、音楽は `docs/sound.md`。
@@ -76,3 +74,27 @@ K8 / K9 では 7 行目に `W` (DMA 開始直後に CPU で回した固定ルー
   `T` キャッシュスルー。`X` はキャッシュスルーで読む step の下限 (バイト、小数 1 桁。
   0 = 使わない)。
   起動時に 1 回測る。
+
+## ライセンス
+
+- **このプロジェクトのコードと文書** (`sh/`、`md/`、`common/`、`tools/`、`docs/` など。下の起動部分を除く):
+  Unlicense (パブリックドメイン相当)。全文は `LICENSE`。
+- **原作のデータ** (`assets/` の絵・音楽 MUSIC0/1.S3M・表など): Second Reality (Future Crew, 1993)。
+  原作者が 2013 年に https://github.com/mtuomi/SecondReality で Unlicense として公開したもの
+  (またはそれを変換したもの)。各フォルダに `UNLICENSE.txt`。
+  原作のクレジット: Code Psi, Trug, Wildfire / Graphics Marvel, Pixel, Skaven /
+  Music Purple Motion, Skaven / Additional design Abyss, Gore。
+- **C++ 版のデータ**: エンドクレジットの絵など、最終版の値の一部は SecondReality++
+  (https://github.com/XorJS/SecondRealityPlusPlus) から取るか、それと照合した。Unlicense。
+- **起動部分**: `sh/start.s` と `md/start.s` は marsdev (https://github.com/andwn/marsdev) の
+  examples/32x-skeleton (Chilly Willy) から派生。MIT License (`tools/marsdev-LICENSE.txt`)。
+  `sh/hw.h`・`md/common.h` のレジスタ名・アドレスも同じ skeleton に従う。
+- **SEGA のセキュリティプログラム**: `md/start.s` の `_mars_startup_blob` は SEGA の 32X 標準の
+  68000 初期化・セキュリティプログラム ("MARS Initial & Security Program")。marsdev と同じく
+  そのまま入れている (実機は ROM 0x3F0 にこれが無いと起動しない)。SEGA のもので、
+  このプロジェクトの Unlicense の対象外。
+- d32xr (Doom 32X: Resurrection) はコメントでハードウェアのレジスタ値・設定順の出典として
+  挙げているだけで、コードは含まない。ROM は GCC (marsdev) でビルドし、libgcc をリンクする
+  (GCC Runtime Library Exception)。
+
+非公式のファン移植です。Future Crew・原作者・SEGA とは関係ありません。

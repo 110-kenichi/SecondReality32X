@@ -5,7 +5,7 @@ Second Reality (Future Crew, 1993) をメガドライブ + 32X へ移植する�
 - **最初に `docs/HANDOFF.md` を読む** (現在の状態・ビルド・計測の読み方・次の作業)。
   このリポジトリの文書だけで続けられるようにしてある (Claude 以外のエージェントでも)。
 - 設計書: `docs/design.md` (役割分担・画面形式・サウンド方式・負荷分担はここに従う。
-  変えるときは先に設計書を直す)。claude.ai 上の最初の設計書は古い写しで、更新しない。
+  変えるときは先に設計書を直す)。設計の正本はこのファイルだけ。
 - Amiga 版 (SecondReality-A1200) は参考実装。数値の根拠にはしない (下記)。
 
 ## ユーザーとのやりとり
@@ -318,7 +318,7 @@ S にはスレーブの PWM 合成 (割り込み) の時間も入っている (K
 
 ## リポジトリ
 
-- 非公開リポジトリ https://github.com/110-kenichi/SecondReality32X 。
+- 公開リポジトリ https://github.com/110-kenichi/SecondReality32X (2026-12-09 公開、Unlicense。ライセンスは `README.md` の「ライセンス」)。
 - コミットに仕事用のメールアドレスや `C:\Users\<id>` などのローカルパスを入れない。
 - `sh/start.s` と `md/start.s` は marsdev の 32x-skeleton (MIT License) から派生。
   ライセンス文は `tools/marsdev-LICENSE.txt`。
