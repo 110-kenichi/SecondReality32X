@@ -1497,6 +1497,9 @@ int plz_frame(u32 s)
         q = text_str(q, " X"); q = text_udec(q, t_max, 1);
         q = text_str(q, " F"); q = text_udec(q, SHARED->s_mix_late, 1);
         q = text_str(q, " U"); q = text_udec(q, SHARED->s_underruns, 1);
+        q = text_str(q, "  ");          /* over the digits of before (the
+                                         * cube does not clear the lines:
+                                         * 2026-12-08 hardware U1 read U11) */
         text_draw(4, 2, buf);
 #ifdef PLZ_DIAG
         {
@@ -1565,6 +1568,7 @@ int plz_frame(u32 s)
         q = text_str(q, "P"); q = text_udec(q, t_plz, 1);
         q = text_str(q, " C"); q = text_udec(q, t_cube, 1);
         q = text_str(q, " O"); q = text_udec(q, n_over, 1);
+        q = text_str(q, "  ");
         text_draw(4, 2 + TEXT_CH, buf);
 #ifdef PLZ_SELFTEST
         /* a line of its own, left of the cube's cells */
