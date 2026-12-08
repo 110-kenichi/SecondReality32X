@@ -34,9 +34,9 @@ u32 visu_prof_geo;              /* FRT counts drawing the objects (both) */
 u32 visu_prof_sobj;             /* objects the slave drew */
 u32 visu_prof_words;            /* most list words of a fill */
 u32 visu_prof_redo;             /* frames drawn again (a list full) */
-#ifdef U2_FLASH
-u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder;
 #endif
+#ifdef U2_FLASH
+u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder, visu_dg_redo;
 #endif
 
 #define DATA_VISUTAN  54        /* AVISTAN.INC (tools/make_data.py) */
@@ -1436,6 +1436,9 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     if (m->ovf || s->ovf) {
 #ifdef PART_PROF
         visu_prof_redo++;
+#endif
+#ifdef U2_FLASH
+        visu_dg_redo++;
 #endif
         ctx_reset(m);
         ctx_reset(s);

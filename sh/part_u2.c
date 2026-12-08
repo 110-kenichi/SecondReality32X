@@ -103,11 +103,19 @@ static int clr, clw, deadlock, coppercnt, syncframe, currframe, copperdelay;
 static int repeat, avgrepeat, firstframe;
 static int phase, cnt, flip_pending, pal_pending;
 #ifdef U2_FLASH
-/* U2_FLASH (with PART_PROF): the events that could show a dark frame */
+/* U2_FLASH: the events that could show a dark or torn frame. With
+ * PART_PROF on the measurement lines 5..8 every frame; without, counted
+ * only and shown on a screen of their own for about 6 s when U2A / U2E
+ * end (the drawing as the normal ROM's). */
 static u32 dg_fs, dg_pal;
 static int dg_run;                      /* U2E's scene loop runs */
-extern u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder;
+extern u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder, visu_dg_redo;
 void visu_dg_sample(void);
+static u32 dg_last[6], dg_at[6];        /* count seen, stream frame of the last */
+static void dg_line(int i, const char *a, u32 va, int na, const char *b,
+                    u32 vb, int nb, const char *c, u32 vc, int nc);
+static void dg_update(void);
+static void dg_lines(int i);
 #endif
 #define fpal (W->fpal)
 #define camobject (W->camobject)
@@ -326,6 +334,7 @@ static void draw_frame(void)
         visu_frame(W->bg, 0, 0, W->dobj, (u32)ordernum);
 #ifdef U2_FLASH
     visu_dg_sample();
+    dg_update();
 #endif
 }
 
@@ -334,6 +343,70 @@ static void present(void)
     video_flip_request();
     flip_pending = 1;
 }
+
+#ifdef U2_FLASH
+static void dg_line(int i, const char *a, u32 va, int na, const char *b,
+                    u32 vb, int nb, const char *c, u32 vc, int nc)
+{
+    char buf[24], *q = buf;
+    q = text_str(q, a); q = text_udec(q, va, na);
+    if (b) { q = text_str(q, b); q = text_udec(q, vb, nb); }
+    if (c) { q = text_str(q, c); q = text_udec(q, vc, nc); }
+    text_draw(4, 2 + i * TEXT_CH, buf);
+}
+
+/* after each drawn frame: the counts, the stream frame of each change */
+static void dg_update(void)
+{
+    u32 v[6] = { visu_dg_inorder, visu_dg_redo, visu_dg_flush,
+                 visu_dg_busy, dg_fs, dg_pal };
+    for (int i = 0; i < 6; i++)
+        if (v[i] != dg_last[i]) {
+            dg_last[i] = v[i];
+            dg_at[i] = (u32)currframe / 2;
+        }
+}
+
+/* rows i..i+3: I units in order / K redraws, S list flushes / B slave in
+ * a unit after the frame, M shown buffer not the chosen one / P palette
+ * uploads in U2E's scene; the last row: K B P's last stream frames */
+static void dg_lines(int i)
+{
+    u32 *v = dg_last, *at = dg_at;
+    dg_line(i, "I", v[0], 4, "/", at[0], 4, " K", v[1], 3);
+    dg_line(i + 1, "S", v[2], 4, "/", at[2], 4, " B", v[3], 3);
+    dg_line(i + 2, "M", v[4], 3, "/", at[4], 4, " P", v[5], 3);
+    dg_line(i + 3, "K", at[1], 4, " B", at[3], 4, " P", at[5], 4);
+}
+
+#ifndef PART_PROF
+/* the screen at the part's end: black, the lines in white, both buffers;
+ * returns 1 after about 6 s (420 70 Hz steps) */
+static int dg_report(u32 steps70, int e)
+{
+    static u32 t;
+    static int shown;
+    if (shown < 2) {
+        static const u16 pal[3] = { 0, COLOR(31, 31, 31), 0 };
+        if (!shown)
+            t = 0;
+        video_fill(0);
+        video_set_border(0);
+        video_set_palette(pal, 0, 3);
+        dg_line(0, e ? "E" : "A", 0, 0, 0, 0, 0, 0, 0, 0);
+        dg_lines(1);
+        present();
+        shown++;
+        return 0;
+    }
+    t += steps70;
+    if (t < 420)
+        return 0;
+    shown = 0;
+    return 1;
+}
+#endif
+#endif
 
 #ifdef PART_PROF
 extern u32 visu_prof_fill, visu_prof_units, visu_prof_xf, visu_prof_clr,
@@ -411,20 +484,7 @@ static void prof_show(void)
      * drawn again by the master; 5: S list flushes, B the slave still in
      * a unit after the frame; 6: M the shown buffer not the chosen one
      * as a frame starts, P palette uploads while the scene runs */
-    {
-        static u32 last[6], at[6];
-        u32 v[6] = { visu_dg_inorder, visu_prof_redo, visu_dg_flush,
-                     visu_dg_busy, dg_fs, dg_pal };
-        for (int i = 0; i < 6; i++)
-            if (v[i] != last[i]) {
-                last[i] = v[i];
-                at[i] = (u32)currframe / 2;
-            }
-        prof_line(4, "I", v[0], 4, "/", at[0], 4, " K", v[1], 3);
-        prof_line(5, "S", v[2], 4, "/", at[2], 4, " B", v[3], 3);
-        prof_line(6, "M", v[4], 3, "/", at[4], 4, " P", v[5], 3);
-        prof_line(7, "K", at[1], 4, " B", at[3], 4, " P", at[5], 4);
-    }
+    dg_lines(4);
 #else
     prof_line(4, "T", visu_prof_xf, 6, " K", visu_prof_redo, 3, " L", visu_prof_words, 5);
     prof_line(5, "G", prof_xg, 7, " P", prof_xp, 7, 0, 0, 0);
@@ -638,7 +698,11 @@ int u2a_frame(u32 steps70)
         phase = A_END2;
         return 0;
     default:
+#if defined(U2_FLASH) && !defined(PART_PROF)
+        return dg_report(steps70, 0);
+#else
         return 1;
+#endif
     }
 }
 
@@ -801,6 +865,10 @@ int u2e_frame(u32 steps70)
             phase = E_DONE;
         return 0;
     default:
+#if defined(U2_FLASH) && !defined(PART_PROF)
+        return dg_report(steps70, 1);
+#else
         return 1;
+#endif
     }
 }
