@@ -2,6 +2,7 @@
 
 static u16 cur_fs;
 static int requested;       /* a swap requested and not waited for */
+static int std_front;       /* the shown buffer's line table: usual at the next swap */
 
 /* the back buffer's line table for the layout above (a part that moves
  * the lines, ALKU, puts it back with this) */
@@ -38,6 +39,20 @@ void video_flip_wait(void)
     while ((MARS_VDP_FBCTL & MARS_VDP_FS) == cur_fs) ;
     cur_fs ^= 1;
     requested = 0;
+    if (std_front) {        /* video_std_lines_both: the other buffer now */
+        video_std_lines();
+        std_front = 0;
+    }
+}
+
+/* Between parts (sh/demo.c): both buffers' line tables to the usual
+ * layout, without showing anything: the back buffer now, the shown one
+ * right after the next swap (before the part writes into it). The
+ * images are left as they are (GLENZ goes on from BEGLOGO's picture). */
+void video_std_lines_both(void)
+{
+    video_std_lines();
+    std_front = 1;
 }
 
 /* between parts: a swap the last part requested and returned without

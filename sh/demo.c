@@ -181,6 +181,10 @@ int m_main(void)
                 break;
         }
         video_flip_settle();            /* the part's last swap done */
+        /* the usual line tables for the next part, whatever this one
+         * left (user instruction 2026-12-08: after PANIC, MNTSCRL drew
+         * into rows PANIC's tables did not show) */
+        video_std_lines_both();
     }
     for (;;) ;                      /* no more ported parts */
 #endif

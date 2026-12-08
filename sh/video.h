@@ -35,5 +35,6 @@ int  video_fs_mismatch(void);       /* measurement: shown buffer != last flip */
 void video_fill(u8 c);              /* back buffer image = c (VDP fill) */
 void video_set_border(u8 c);        /* back buffer border line = c */
 void video_std_lines(void);         /* back buffer line table = the layout above */
+void video_std_lines_both(void);    /* both buffers (the shown one at the next swap) */
 
 #endif
