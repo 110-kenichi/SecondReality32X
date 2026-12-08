@@ -121,6 +121,7 @@ PAM (`sh/part_pam.c`): 1 行目 D 最後のフレームの展開時間、X そ�
     毎フレームの `__sdivsi3` は除算器へ: TECHNO `clipm` (doit_image の 8 か所)・ripple、
     PLZPART `edge1/edge2`・`rotate`、GLENZ の跳ね返り・`25600/(y2-y1)`、PANIC の行、
     ENDSCRL の `% height`。残りは init (minvball、mixer、techno、tunneli) とテスト画面だけ。
+    実機 (2026-12-09 ユーザー確認): 変えたパート (GLENZ、PLZPART、TECHNO、PANIC、ENDSCRL) の見た目に変化なし。
     確かめ方 (WSL): `sh-elf-objdump -d build/sr32x.elf > build/dis.txt` の後
     `awk '/^[0-9a-f]+ <[^>]+>:/{f=$2} /! [0-9a-f]+ <___[su]divsi3/ {print f}' build/dis.txt | sort | uniq -c`。
 - 64bit の掛け算・割り算をループに入れない。
