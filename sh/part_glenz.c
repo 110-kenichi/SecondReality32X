@@ -83,6 +83,7 @@
 #include "video.h"
 #include "work.h"
 #include "shared.h"
+#include "split.h"
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
@@ -101,7 +102,7 @@ enum { P_WAITMUS, P_ZOOM, P_BOUNCE, P_WAIT300, P_WAIT333, P_MAIN, P_END };
 
 /* faces of one object (ceasypolylist), edges (NEW.ASM ne) */
 typedef struct { s16 n; u8 col; s16 v[6]; } face_t;
-typedef struct { s32 x, dx; s16 y2; u8 col, next; } edge_t;
+typedef struct { s32 x, dx; s16 y1, y2; u8 col, next; } edge_t;   /* x at row y1 */
 
 /* in the work area (sh/work.h; 103 KB) */
 typedef struct {
@@ -111,13 +112,10 @@ typedef struct {
     s16 dmin[2][200], dmax[2][200];     /* changed x range: this / last */
     const u8 *rowsrc[200];      /* the page's floor rows: FC rows or 0 */
     const u8 *bg[200];          /* bgpic: the same */
-#ifdef GLENZ_CMP
-    const u8 *bgrom[200];       /* bgpic rows in FC.UH (ROM), as before */
-#endif
     face_t faces[24];
     u8 rolcol[256], rolused[256];       /* VEC.ASM:396-397 */
     u8 nep[200];                /* first edge starting on a row */
-    u8 nl[MAX_EDGES];           /* active edges */
+    u16 rs[2][201];             /* list i: first change of row y (rs[i][200]: the end) */
     u8 pal1[384];               /* ZOOMER.C pal1, colours 0..127 */
     u8 bgrow[200 - 126][320];   /* bgpic's floor rows (126.., see
                                  * floor_draw) copied out of the ROM:
@@ -253,9 +251,6 @@ static void main_start(void)    /* MAIN.C:354-379 */
     for (int y = 0; y < 200; y++) {     /* :382 bgpic = vram */
         const u32 *s = (const u32 *)W->rowsrc[y];
         W->bg[y] = 0;
-#ifdef GLENZ_CMP
-        W->bgrom[y] = (const u8 *)s;
-#endif
         if (s && y >= 126) {            /* (none above: floor_draw) */
             u32 *b = (u32 *)W->bgrow[y - 126];
             for (int i = 0; i < 80; i++) b[i] = s[i];
@@ -267,7 +262,8 @@ static void main_start(void)    /* MAIN.C:354-379 */
         W->dmax[0][y] = W->dmax[1][y] = -1;
     }
     for (int i = 0; i < 256; i++) W->rolcol[i] = W->rolused[i] = 0;
-    PAGE(0)[0] = PAGE(1)[0] = 0xFFFF0000;   /* NEW.ASM:39-44 the -1 seed */
+    for (int y = 0; y <= 200; y++)          /* NEW.ASM:39-44: empty lists */
+        W->rs[0][y] = W->rs[1][y] = 0;
     cur = 0;
 }
 
@@ -350,9 +346,6 @@ static void main_step(void)     /* one pass of MAIN.C:418-583 */
             y = 150 + (frame - 765) * 2;            /* rows y, y + 1 */
             for (int k = y; k < y + 2; k++) {
                 W->bg[k] = 0;
-#ifdef GLENZ_CMP
-                W->bgrom[k] = 0;
-#endif
                 u32 *d = (u32 *)(VRAM + k * 320);
                 for (int i = 0; i < 80; i++) d[i] = 0;
                 W->dmin[dcur][k] = 0; W->dmax[dcur][k] = 319;
@@ -589,6 +582,7 @@ static void add_faces(void)
                 }
             if (dup)
                 continue;
+            e->y1 = y1;
             e->next = (u8)h;
             W->nep[y1] = (u8)nec;
             nec++;
@@ -596,148 +590,193 @@ static void add_faces(void)
     }
 }
 
-/* ng_pass2 (:174-290): per row the active edges sorted by x, each one
- * change (y * 320 + x, x clipped to 1..319, colour) in the list. The
+/* ---- pass2, pass3 and the copy, by units of rows over both SH2s ----
+ * (user decision 2026-12-08 "GLENZ を 2 つの SH2 で分けて"; hardware
+ * p3cmp: with both objects pass2 about 9800, pass3 about 24000, the copy
+ * about 6000 FRT, the same with the code / bgpic in ROM or SDRAM)
+ *
+ * A row's changes are a part of the list of their own: the positions are
+ * y * 320 + x with x in 1..319, and the XOR of a row's colours is 0 (each
+ * face crosses a row with two edges of its colour; shared edges carry
+ * both colours, NEW.ASM:384-389). So pass3 starts every row with al = ah
+ * = 0, and a unit of rows does pass2, pass3 and the copy of its rows on
+ * its own. The master counts each row's changes first (the edges' rows),
+ * so each unit knows where its rows' changes go in the list (rs).
+ * Changes at the same position may come in another order than the
+ * original's (its edge list is sorted as it goes): pass3 XORs them, so
+ * the page is the same (the PC model of the original: every frame). */
+#define GZ_UR      8            /* rows a unit */
+#define GZ_UNITS   (200 / GZ_UR)
+#define GZ_ACT     48           /* active edges (34 at most, see the top) */
+
+/* ng_pass2 (:174-290) for rows y0..y0+7: per row the active edges sorted
+ * by x, each one change (y * 320 + x, x clipped to 1..319, colour). The
  * original's "same x" merge compares x with the last colour word
  * (:263-269 cx = colour), so it never merges: kept so. */
-static inline __attribute__((always_inline)) void pass2_b(void)
+static inline __attribute__((always_inline)) void unit_pass2(int y0)
 {
-    u32 *o = PAGE(cur);
-    int nlc = 0;
-    u32 yad = 0;
-    for (int yrow = 0; yrow < 200; yrow++, yad += 320) {
-        for (int b = W->nep[yrow]; b; b = W->ne[b].next)
-            W->nl[nlc++] = (u8)b;
-        for (int k = 1; k < nlc; k++) {         /* insertion sort, stable */
-            u8 i = W->nl[k];
-            s32 x = W->ne[i].x;
+    u32 *o = PAGE(cur) + W->rs[cur][y0];
+    s32 ax[GZ_ACT];
+    u8 ai[GZ_ACT];
+    int na = 0;
+    for (int i = 1; i < nec; i++) {             /* active at y0, from above */
+        const edge_t *e = &W->ne[i];
+        if (e->y1 >= y0 || e->y2 <= y0 || na >= GZ_ACT)
+            continue;
+        s32 x = (s32)((u32)e->x + (u32)e->dx * (u32)(y0 - e->y1));
+        int j = na - 1;
+        while (j >= 0 && x < ax[j]) {
+            ax[j + 1] = ax[j]; ai[j + 1] = ai[j];
+            j--;
+        }
+        ax[j + 1] = x; ai[j + 1] = (u8)i;
+        na++;
+    }
+    u32 yad = (u32)y0 * 320;
+    for (int yrow = y0; yrow < y0 + GZ_UR; yrow++, yad += 320) {
+        for (int b = W->nep[yrow]; b && na < GZ_ACT; b = W->ne[b].next) {
+            ax[na] = W->ne[b].x;
+            ai[na++] = (u8)b;
+        }
+        for (int k = 1; k < na; k++) {          /* insertion sort, stable */
+            s32 x = ax[k];
+            u8 i = ai[k];
             int j = k - 1;
-            while (j >= 0 && x < W->ne[W->nl[j]].x) {
-                W->nl[j + 1] = W->nl[j];
+            while (j >= 0 && x < ax[j]) {
+                ax[j + 1] = ax[j]; ai[j + 1] = ai[j];
                 j--;
             }
-            W->nl[j + 1] = i;
+            ax[j + 1] = x; ai[j + 1] = i;
         }
         int w = 0;
-        for (int s = 0; s < nlc; s++) {
-            edge_t *e = &W->ne[W->nl[s]];
+        for (int k = 0; k < na; k++) {
+            const edge_t *e = &W->ne[ai[k]];
             if (yrow >= e->y2)
                 continue;
-            W->nl[w++] = W->nl[s];
-            s32 x = e->x >> 16;
-            e->x += e->dx;
+            s32 x = ax[k] >> 16;
+            ax[w] = ax[k] + e->dx;
+            ai[w++] = ai[k];
             if (x > 319) x = 319;
             if (x < 1) x = 1;
             *o++ = (yad + (u32)x) << 16 | e->col;
         }
-        nlc = w;
+        na = w;
     }
-    *o++ = (u32)63999 << 16;
-    *o = 0xFFFF0000;
 }
 
-/* ng_pass3 (:66-159): merge this list with the last one; where the XOR
- * of the colours differs, page = colour | bgpic */
-#ifdef PART_PROF
-/* FRT counts of the last render: 0 transform + polylist + add_faces,
- * 1 pass2, 2 pass3, 3 copy; fill_n bytes pass3 wrote, copy_n bytes copied */
-static u16 prof_t[4];
-static u32 fill_n, copy_n;
-#endif
-static int frow;                /* row of the fill position */
-static const u8 *const *bgt;   /* bgpic rows: W->bg (GLENZ_CMP: or W->bgrom) */
-static inline __attribute__((always_inline)) void fill(u32 from, u32 to, u8 col)
+/* ng_pass3 (:66-159) for the unit's rows: merge this list with the last
+ * one; where the XOR of the colours differs, page = colour | bgpic */
+static inline __attribute__((always_inline))
+void fill(int *frow, u32 from, u32 to, u8 col)
 {
     while (from < to) {
-        while (from >= (u32)(frow + 1) * 320)
-            frow++;
-        u32 x0 = from - frow * 320, x1 = to - frow * 320;
+        while (from >= (u32)(*frow + 1) * 320)
+            (*frow)++;
+        int r = *frow;
+        u32 x0 = from - r * 320, x1 = to - r * 320;
         if (x1 > 320) x1 = 320;
-        u8 *d = VRAM + frow * 320;
-        const u8 *s = bgt[frow];
-#ifdef PART_PROF
-        fill_n += x1 - x0;
-#endif
+        u8 *d = VRAM + r * 320;
+        const u8 *s = W->bg[r];
         if (s)
             for (u32 x = x0; x < x1; x++) d[x] = col | s[x];
         else
             for (u32 x = x0; x < x1; x++) d[x] = col;
-        if ((s16)x0 < W->dmin[dcur][frow]) W->dmin[dcur][frow] = (s16)x0;
-        if ((s16)(x1 - 1) > W->dmax[dcur][frow]) W->dmax[dcur][frow] = (s16)(x1 - 1);
-        from = frow * 320 + x1;
+        if ((s16)x0 < W->dmin[dcur][r]) W->dmin[dcur][r] = (s16)x0;
+        if ((s16)(x1 - 1) > W->dmax[dcur][r]) W->dmax[dcur][r] = (s16)(x1 - 1);
+        from = r * 320 + x1;
     }
 }
 
-static inline __attribute__((always_inline)) void pass3_b(void)
+static inline __attribute__((always_inline)) void unit_pass3(int y0)
 {
-    const u32 *n = PAGE(cur), *o = PAGE(cur ^ 1);
-    u32 ce = *n++, de = *o++, di = 0;
+    const u32 *n = PAGE(cur) + W->rs[cur][y0];
+    const u32 *ne_ = PAGE(cur) + W->rs[cur][y0 + GZ_UR];
+    const u32 *o = PAGE(cur ^ 1) + W->rs[cur ^ 1][y0];
+    const u32 *oe = PAGE(cur ^ 1) + W->rs[cur ^ 1][y0 + GZ_UR];
+    u32 di = 0;
     u8 al = 0, ah = 0;
-    frow = 0;
-    for (;;) {
-        u32 cp = ce >> 16, dp = de >> 16;
-        if (dp < cp || (dp == cp && cp != 0xFFFF)) {
-            if (al != ah && dp > di) fill(di, dp, al);
+    int frow = y0;
+    while (n < ne_ || o < oe) {
+        u32 cp = n < ne_ ? *n >> 16 : 0xFFFF, dp = o < oe ? *o >> 16 : 0xFFFF;
+        if (dp <= cp) {                 /* the last list first at one place */
+            if (al != ah && dp > di) fill(&frow, di, dp, al);
             di = dp;
-            ah ^= (u8)de;
-            de = *o++;
-        } else if (dp == cp) {
-            break;
+            ah ^= (u8)*o++;
         } else {
-            if (al != ah && cp > di) fill(di, cp, al);
+            if (al != ah && cp > di) fill(&frow, di, cp, al);
             di = cp;
-            al ^= (u8)ce;
-            ce = *n++;
+            al ^= (u8)*n++;
         }
     }
 }
 
-/* the rows changed this frame or the last: page -> back buffer */
-static inline __attribute__((always_inline)) void copy_changed_b(void)
+/* the unit's rows changed this frame or the last: page -> back buffer;
+ * then the last frame's ranges are cleared for the next frame */
+static inline __attribute__((always_inline)) void unit_copy(int y0)
 {
     s16 *mn = W->dmin[dcur], *mx = W->dmax[dcur];
     s16 *pn = W->dmin[dcur ^ 1], *px = W->dmax[dcur ^ 1];
-    for (int y = 0; y < 200; y++) {
+    for (int y = y0; y < y0 + GZ_UR; y++) {
         int a = mn[y] < pn[y] ? mn[y] : pn[y];
         int b = mx[y] > px[y] ? mx[y] : px[y];
+        pn[y] = 320;
+        px[y] = -1;
         if (b < a)
             continue;
         a >>= 2; b >>= 2;
-#ifdef PART_PROF
-        copy_n += (u32)(b - a + 1) * 4;
-#endif
         const u32 *s = (const u32 *)(VRAM + y * 320);
         volatile u32 *d = (volatile u32 *)IMG_LINE(y);
         for (int i = a; i <= b; i++)
             d[i] = s[i];
     }
-    dcur ^= 1;                  /* the old "last" becomes this frame's */
-    for (int y = 0; y < 200; y++) {
-        W->dmin[dcur][y] = 320;
-        W->dmax[dcur][y] = -1;
-    }
 }
 
-static RAMCODE __attribute__((noinline)) void pass2(void) { pass2_b(); }
-static RAMCODE __attribute__((noinline)) void pass3(void) { pass3_b(); }
-static RAMCODE __attribute__((noinline)) void copy_changed(void) { copy_changed_b(); }
-#ifdef GLENZ_CMP
-/* measurement build: the same code in ROM (as before 10e91c9) */
-static void __attribute__((noinline)) pass2_rom(void) { pass2_b(); }
-static void __attribute__((noinline)) pass3_rom(void) { pass3_b(); }
-static void __attribute__((noinline)) copy_rom(void) { copy_changed_b(); }
-/* 3 ways by turns, 8 frames each: 0 bgpic read from FC.UH in ROM, code
- * in SDRAM; 1 bgpic rows in SDRAM, code in SDRAM (the normal build);
- * 2 bgpic rows in SDRAM, code in ROM. Sums per way since the start or
- * since the second object came (frame 800) */
-static u32 cmp_n, cmp_two, cmp_cnt[3], cmp_a[3], cmp_b[3], cmp_f[3], cmp_c[3], cmp_k[3];
+static RAMCODE __attribute__((noinline)) void gz_unit(u32 u)
+{
+    int y0 = (int)u * GZ_UR;
+    unit_pass2(y0);
+    unit_pass3(y0);
+    unit_copy(y0);
+}
+
+RAMCODE void glenz_slave(u32 kind, u32 a, const void *b, u32 seq)
+{
+    (void)kind; (void)a; (void)b;
+    u32 tag = SPLIT_SLAVE_TAG(seq);
+    cache_purge();              /* edges, lists, page as the master wrote them */
+    SPLIT(1, tag, GZ_UNITS, gz_unit(u), );
+}
+
+/* where each row's changes go in this frame's list (ng_pass2's order) */
+static void row_starts(void)
+{
+    u16 *rs = W->rs[cur];
+    s16 cnt[201];
+    for (int y = 0; y <= 200; y++) cnt[y] = 0;
+    for (int i = 1; i < nec; i++) {
+        const edge_t *e = &W->ne[i];
+        int y2 = e->y2 < 200 ? e->y2 : 200;
+        cnt[e->y1]++;
+        cnt[y2]--;
+    }
+    u32 n = 0;
+    s32 act = 0;
+    for (int y = 0; y < 200; y++) {
+        rs[y] = (u16)n;
+        act += cnt[y];
+        n += (u32)act;
+    }
+    rs[200] = (u16)n;
+}
+
+#ifdef PART_PROF
+static u16 prof_t[2];           /* FRT: transform .. add_faces; the units */
+static u32 prof_u;              /* units the slave did */
 #endif
 static void render(void)        /* MAIN.C:586-638 */
 {
-    bgt = W->bg;
 #ifdef PART_PROF
     u16 q00 = frt_read();
-    fill_n = copy_n = 0;
 #endif
     cur ^= 1;                   /* ng_init :26-47 */
     nec = 1;
@@ -754,45 +793,21 @@ static void render(void)        /* MAIN.C:586-638 */
         polylist(epolysb, 1);
         add_faces();
     }
+    row_starts();
 #ifdef PART_PROF
     u16 q0 = frt_read();
     prof_t[0] = (u16)(q0 - q00);
-#ifdef GLENZ_CMP
-    u32 v = (cmp_n++ >> 3) % 3;
-    if (v == 0)
-        bgt = W->bgrom;
-    if (v == 2) pass2_rom(); else pass2();
-    u16 q1 = frt_read();
-    if (v == 2) pass3_rom(); else pass3();
-    u16 q2 = frt_read();
-    if (v == 2) copy_rom(); else copy_changed();
-    u16 q3 = frt_read();
-    if ((u32)(frame > 800) != cmp_two) {
-        cmp_two = frame > 800;
-        for (int k = 0; k < 3; k++)
-            cmp_cnt[k] = cmp_a[k] = cmp_b[k] = cmp_f[k] = cmp_c[k] = cmp_k[k] = 0;
-    }
-    cmp_cnt[v]++;
-    cmp_a[v] += (u16)(q1 - q0);
-    cmp_b[v] += (u16)(q2 - q1);
-    cmp_f[v] += fill_n;
-    cmp_c[v] += (u16)(q3 - q2);
-    cmp_k[v] += copy_n;
-#else
-    pass2();
-    u16 q1 = frt_read();
-    pass3();
-    u16 q2 = frt_read();
-    copy_changed();
-    u16 q3 = frt_read();
 #endif
-    prof_t[1] = (u16)(q1 - q0);
-    prof_t[2] = (u16)(q2 - q1);
-    prof_t[3] = (u16)(q3 - q2);
-#else
-    pass2();
-    pass3();
-    copy_changed();
+    split_post(JOB_GLENZ, 0, 0, GZ_UNITS);
+    u32 w = SPLIT(0, 0, GZ_UNITS, gz_unit(u), );
+    SPLIT_REST(w, GZ_UNITS, gz_unit(u));
+#ifdef PART_PROF
+    prof_u = w < GZ_UNITS ? GZ_UNITS - SPLIT_NUM(SPLIT_CT(split_from)) : 0;
+#endif
+    cache_purge();              /* the slave's rows of the page and ranges */
+    dcur ^= 1;                  /* the old "last" (cleared) is this frame's */
+#ifdef PART_PROF
+    prof_t[1] = (u16)(frt_read() - q0);
 #endif
     for (int a = 0; a < 48; a++)        /* the copper (:395-402) */
         demo_dac[a] = pal[a];
@@ -931,37 +946,21 @@ int glenz_frame(u32 steps70)
             render();
 #ifdef PART_PROF
             u16 p1 = frt_read();
-            /* 1: R all, S steps this frame; 2: T transform..add_faces,
-             * A pass2, B pass3; 3: C copy, F bytes filled, K bytes copied
-             * (hundreds) */
+            /* 1: R all, S steps this frame; 2: T transform .. row
+             * starts, J the units on both SH2s (pass2, pass3, copy),
+             * U units the slave did */
+            static u16 rmax;
+            if ((u16)(p1 - p0) > rmax) rmax = (u16)(p1 - p0);
             char buf[40], *q = buf;
             q = text_str(q, "R"); q = text_udec(q, (u16)(p1 - p0), 5);
             q = text_str(q, " S"); q = text_udec(q, steps70, 1);
+            q = text_str(q, " X"); q = text_udec(q, rmax, 5);
             text_draw(4, 2, buf);
             q = buf;
             q = text_str(q, "T"); q = text_udec(q, prof_t[0], 5);
-            q = text_str(q, " A"); q = text_udec(q, prof_t[1], 5);
-            q = text_str(q, " B"); q = text_udec(q, prof_t[2], 5);
+            q = text_str(q, " J"); q = text_udec(q, prof_t[1], 5);
+            q = text_str(q, " U"); q = text_udec(q, prof_u, 2);
             text_draw(4, 2 + TEXT_CH, buf);
-            q = buf;
-            q = text_str(q, "C"); q = text_udec(q, prof_t[3], 5);
-            q = text_str(q, " F"); q = text_udec(q, fill_n / 100, 3);
-            q = text_str(q, " K"); q = text_udec(q, copy_n / 100, 3);
-            text_draw(4, 2 + 2 * TEXT_CH, buf);
-#ifdef GLENZ_CMP
-            /* lines 4-6, way 0..2: N frames (/10), A pass2 average,
-             * B pass3 per 100 bytes written, C copy per 1000 bytes */
-            for (int k = 0; k < 3; k++) {
-                u32 n = cmp_cnt[k] ? cmp_cnt[k] : 1;
-                q = buf;
-                q = text_udec(q, (u32)k, 1);
-                q = text_str(q, " N"); q = text_udec(q, cmp_cnt[k] / 10, 3);
-                q = text_str(q, " A"); q = text_udec(q, cmp_a[k] / n, 5);
-                q = text_str(q, " B"); q = text_udec(q, cmp_f[k] ? cmp_b[k] * 100 / cmp_f[k] : 0, 4);
-                q = text_str(q, " C"); q = text_udec(q, cmp_k[k] ? cmp_c[k] * 1000 / cmp_k[k] : 0, 4);
-                text_draw(4, 2 + (3 + k) * TEXT_CH, buf);
-            }
-#endif
 #endif
         }
         present();

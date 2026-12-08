@@ -23,7 +23,8 @@ enum {
     JOB_COMAN,              /* 3DSINFLD: the slave's landscape columns */
     JOB_JPLOGO,             /* JPLOGO: the slave's lines */
     JOB_TECHNO,             /* TECHNO: the slave's rows (a: 1 circles, 2 bars) */
-    JOB_MINV                /* MINVBALL: the slave's dots */
+    JOB_MINV,               /* MINVBALL: the slave's dots */
+    JOB_GLENZ               /* GLENZ: the slave's rows (pass2, pass3, copy) */
 };
 
 void job_post(u32 kind, u32 a, const void *b);
