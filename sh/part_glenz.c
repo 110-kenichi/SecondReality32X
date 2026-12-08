@@ -116,6 +116,11 @@ typedef struct {
     u8 nep[200];                /* first edge starting on a row */
     u8 nl[MAX_EDGES];           /* active edges */
     u8 pal1[384];               /* ZOOMER.C pal1, colours 0..127 */
+    u8 bgrow[200 - 126][320];   /* bgpic's floor rows (126.., see
+                                 * floor_draw) copied out of the ROM:
+                                 * pass3 reads them for every byte it
+                                 * writes (2026-12-08 hardware p3prof: B
+                                 * 10194 FRT for 3500 bytes) */
 } gz_work;
 typedef char gz_work_fits[sizeof(gz_work) <= PART_WORK_BYTES ? 1 : -1];
 #define W ((gz_work *)part_work)
@@ -243,9 +248,14 @@ static void main_start(void)    /* MAIN.C:354-379 */
     oxp = oyp = ozp = oxb = oyb = ozb = 0;
     frame = 0;
     for (int y = 0; y < 200; y++) {     /* :382 bgpic = vram */
-        W->bg[y] = W->rowsrc[y];
+        const u32 *s = (const u32 *)W->rowsrc[y];
+        W->bg[y] = 0;
+        if (s && y >= 126) {            /* (none above: floor_draw) */
+            u32 *b = (u32 *)W->bgrow[y - 126];
+            for (int i = 0; i < 80; i++) b[i] = s[i];
+            W->bg[y] = W->bgrow[y - 126];
+        }
         u32 *d = (u32 *)(VRAM + y * 320);
-        const u32 *s = (const u32 *)W->bg[y];
         for (int i = 0; i < 80; i++) d[i] = s ? s[i] : 0;
         W->dmin[0][y] = W->dmin[1][y] = 320;
         W->dmax[0][y] = W->dmax[1][y] = -1;
@@ -581,7 +591,7 @@ static void add_faces(void)
  * change (y * 320 + x, x clipped to 1..319, colour) in the list. The
  * original's "same x" merge compares x with the last colour word
  * (:263-269 cx = colour), so it never merges: kept so. */
-static void pass2(void)
+static RAMCODE void pass2(void)
 {
     u32 *o = PAGE(cur);
     int nlc = 0;
@@ -626,7 +636,7 @@ static u16 prof_t[4];
 static u32 fill_n, copy_n;
 #endif
 static int frow;                /* row of the fill position */
-static void fill(u32 from, u32 to, u8 col)
+static RAMCODE void fill(u32 from, u32 to, u8 col)
 {
     while (from < to) {
         while (from >= (u32)(frow + 1) * 320)
@@ -648,7 +658,7 @@ static void fill(u32 from, u32 to, u8 col)
     }
 }
 
-static void pass3(void)
+static RAMCODE void pass3(void)
 {
     const u32 *n = PAGE(cur), *o = PAGE(cur ^ 1);
     u32 ce = *n++, de = *o++, di = 0;
@@ -673,7 +683,7 @@ static void pass3(void)
 }
 
 /* the rows changed this frame or the last: page -> back buffer */
-static void copy_changed(void)
+static RAMCODE void copy_changed(void)
 {
     s16 *mn = W->dmin[dcur], *mx = W->dmax[dcur];
     s16 *pn = W->dmin[dcur ^ 1], *px = W->dmax[dcur ^ 1];
