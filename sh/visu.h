@@ -58,6 +58,8 @@ typedef struct {                    /* CD.H s_object (the fields used) */
     int plnum;
     const u16 *pl[16];
     int vnum, nnum, nnum1;
+    int npoly;                      /* ORD0's polygons: the work estimate
+                                       for sharing objects (visu_frame) */
     const v_vlist *v0;
     const v_nlist *n0;
     const char *name;

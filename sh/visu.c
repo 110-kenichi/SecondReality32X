@@ -76,6 +76,7 @@ typedef struct {
     int omin, omax;
     u32 xf, nobj;               /* PART_PROF */
     u32 g_hl, g_clip, g_add;    /* U2_DIAG: FRT ticks */
+    u32 g_cpu;                  /* U2_DIAG: its objects' time */
     u16 head[UNITS], tail[UNITS], oh[UNITS], ot[UNITS];
 } vctx;
 static vctx *ctx[2];
@@ -123,6 +124,7 @@ void visu_loadobject(v_object *o, const u8 *d)
     o->v0 = 0;
     o->n0 = 0;
     o->plnum = 1;
+    o->pl[0] = 0;
     o->name = "";
     for (;;) {
         const u8 *d0 = d;
@@ -149,6 +151,10 @@ void visu_loadobject(v_object *o, const u8 *d)
         }
         d = d0 + l + 8;
     }
+    o->npoly = 0;
+    if (o->pl[0])                       /* draw_polylist's list: l[2].. 0 */
+        for (const u16 *l = o->pl[0] + 2; *l; l++)
+            o->npoly++;
 }
 
 static void calc_rotate(int count, v_vlist *dest, const v_vlist *src, const v_rmatrix *r);
@@ -1234,6 +1240,7 @@ u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
  * clip, list (and the object's chains); fill: unit work but writes,
  * writes (spans, gouraud rows, gaps); where the code runs */
 u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at, visu_diag_fill_bytes;
+u32 visu_diag_gm, visu_diag_gs;    /* the master's, the slave's objects */
 static void diag_list(const vctx *x)
 {
     for (const u16 *r = x->l0; r < x->lp; ) {
@@ -1483,7 +1490,14 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
 #endif
     if (job_kind) {
         vctx *x = ctx[1];
-        SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), );
+#ifdef U2_DIAG
+        u16 t0 = frt_read();
+#define G_FIN x->g_cpu = (u16)(frt_read() - t0)
+#else
+#define G_FIN
+#endif
+        SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), G_FIN);
+#undef G_FIN
     } else {
         void (*f)(u32, u32) = unit_p;
         SPLIT(1, tag, UNITS, f(u, 1), );
@@ -1511,15 +1525,54 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
 #endif
     u32 t0 = vbl_ticks32(0);
 #endif
+    /* the objects in two parts of about the same number of polygons
+     * (visible objects' npoly): the master 0..k-1, the slave n-1..k */
+    u32 k = 0;
+    {
+        u32 tot = 0, acc = 0;
+        for (u32 i = 0; i < n; i++)
+            if (obj[i]->flags & F_VISIBLE)
+                tot += (u32)obj[i]->npoly;
+        while (k < n) {
+            u32 wk = (obj[k]->flags & F_VISIBLE) ? (u32)obj[k]->npoly : 0;
+            if (2 * acc + wk > tot)
+                break;
+            acc += wk;
+            k++;
+        }
+    }
+    int fixed = 1;
 #ifdef U2_DIAG
-    job_dmode = visu_diag_mode = diag_frames++ & 3;
+    /* by turns: 0 the parts above, 1 as before (each SH2 takes the next
+     * object until they meet) */
+    visu_diag_mode = diag_frames++ & 1;
+    fixed = visu_diag_mode == 0;
+    job_dmode = 0;                      /* the fill as always */
+    s->g_cpu = 0;
+    u16 tg = frt_read();
 #endif
     m->seq = s->seq = 0;
     job_obj = obj;
     job_nobj = n;
     job_kind = 1;
     split_post(JOB_U2, 1, 0, n);
-    u32 w = SPLIT(0, 0, n, if (!m->ovf) geo_unit(m, u, 0), );
+    u32 w;
+    if (fixed) {
+        /* split_lo at k first: the slave stops above k; the claims stay
+         * safe if it took one below before (sh/split.h) */
+        SPLIT_CT(split_lo) = split_tag | k;
+        for (w = 0; w < k; w++) {
+            u32 h = SPLIT_CT(split_hi);
+            if (SPLIT_TAG(h) == split_tag && w >= SPLIT_NUM(h))
+                break;
+            if (!m->ovf)
+                geo_unit(m, w, 0);
+        }
+    } else
+        w = SPLIT(0, 0, n, if (!m->ovf) geo_unit(m, u, 0), );
+#ifdef U2_DIAG
+    m->g_cpu = (u16)(frt_read() - tg);
+#endif
     SPLIT_REST(w, n, if (!m->ovf) geo_unit(m, u, 0));
     cache_purge();                      /* the slave's list */
 #ifdef PART_PROF
@@ -1532,6 +1585,8 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     visu_diag_g[1] = m->g_hl + s->g_hl;
     visu_diag_g[2] = m->g_clip + s->g_clip;
     visu_diag_g[3] = m->g_add + s->g_add;
+    visu_diag_gm = m->g_cpu;
+    visu_diag_gs = s->g_cpu;
 #endif
     if (m->ovf || s->ovf) {
 #ifdef PART_PROF

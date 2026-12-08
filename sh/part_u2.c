@@ -335,12 +335,12 @@ static u32 prof_xg, prof_xp, prof_xc, prof_xf, prof_xt, prof_xo, prof_xn;  /* of
 #ifdef U2_DIAG
 extern u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
 extern u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at,
-           visu_diag_fill_bytes, visu_diag_mode;
+           visu_diag_fill_bytes, visu_diag_mode, visu_diag_gm, visu_diag_gs;
 static u32 prof_xd[6];
-/* P by the frames' fill mode (sh/visu.c fill_unit, by turns): 0 as
- * always, 1 no pixels written, 2 the edges only (no rows), 3 every unit
- * walks the edges from the top (as before rec_snaps); no span timing */
-static u32 prof_msum[4], prof_mn[4], prof_xm;
+/* G and P by the frames' object sharing (sh/visu.c visu_frame, by
+ * turns): 0 two parts of about the same polygons, 1 each SH2 takes the
+ * next object until they meet (as before) */
+static u32 prof_gsum[2], prof_msum[2], prof_mn[2], prof_xm, prof_xgm, prof_xgs;
 #endif
 /* (lines of 20 characters at most: the text is cut at x 320)
  * 1: R this frame, V its VBlanks, F currframe; 2: X the most, V, F its
@@ -377,11 +377,14 @@ static void prof_show(void)
         prof_xd[4] = visu_diag_f[0];
         prof_xd[5] = visu_diag_f[1];
         prof_xm = visu_diag_mode;
+        prof_xgm = visu_diag_gm;
+        prof_xgs = visu_diag_gs;
 #endif
     }
 #ifdef U2_DIAG
-    prof_msum[visu_diag_mode & 3] += visu_prof_fill;
-    prof_mn[visu_diag_mode & 3]++;
+    prof_gsum[visu_diag_mode & 1] += visu_prof_geo;
+    prof_msum[visu_diag_mode & 1] += visu_prof_fill;
+    prof_mn[visu_diag_mode & 1]++;
 #endif
     prof_line(0, "R", prof_r, 7, " V", prof_rv, 2, " F", (u32)currframe, 5);
     prof_line(1, "X", prof_x, 7, " V", prof_xv, 2, " F", prof_xf, 5);
@@ -408,15 +411,18 @@ static void prof_show(void)
     prof_line(5, "G", prof_xg, 7, " P", prof_xp, 7, 0, 0, 0);
     prof_line(6, "T", prof_xt, 6, " O", prof_xo, 2, "/", prof_xn, 2);
 #ifdef U2_DIAG
-    /* 8, 9: P's average in each fill mode (0..3, prof_msum); 10: the X
-     * frame's E fill units (FRT ticks of both SH2s), M its mode */
+    /* 8: G's average in each sharing mode (0, 1); 9: P's; 10: the X
+     * frame's objects' time on the master (M) and the slave (S), D its
+     * mode */
     {
-        u32 av[4];
-        for (int i = 0; i < 4; i++)
-            av[i] = prof_mn[i] ? prof_msum[i] / prof_mn[i] : 0;
-        prof_line(7, "0:", av[0], 7, " 1:", av[1], 7, 0, 0, 0);
-        prof_line(8, "2:", av[2], 7, " 3:", av[3], 7, 0, 0, 0);
-        prof_line(9, "E", prof_xd[4], 7, " M", prof_xm, 1, 0, 0, 0);
+        u32 g[2], p[2];
+        for (int i = 0; i < 2; i++) {
+            g[i] = prof_mn[i] ? prof_gsum[i] / prof_mn[i] : 0;
+            p[i] = prof_mn[i] ? prof_msum[i] / prof_mn[i] : 0;
+        }
+        prof_line(7, "G0:", g[0], 6, " G1:", g[1], 6, 0, 0, 0);
+        prof_line(8, "P0:", p[0], 6, " P1:", p[1], 6, 0, 0, 0);
+        prof_line(9, "M", prof_xgm, 6, " S", prof_xgs, 6, " D", prof_xm, 1);
         visu_diag_recs = visu_diag_rows = visu_diag_area = visu_diag_garea = 0;
     }
 #endif
@@ -534,8 +540,8 @@ static void common_init(int e)
 #ifdef PART_PROF
     prof_x = 0;
 #ifdef U2_DIAG
-    for (int i = 0; i < 4; i++)
-        prof_msum[i] = prof_mn[i] = 0;
+    for (int i = 0; i < 2; i++)
+        prof_gsum[i] = prof_msum[i] = prof_mn[i] = 0;
 #endif
 #endif
 }
