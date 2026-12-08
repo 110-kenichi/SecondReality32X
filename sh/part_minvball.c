@@ -41,6 +41,7 @@
  */
 #include "demo.h"
 #include "video.h"
+#include "work.h"
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
@@ -52,7 +53,9 @@
 typedef struct { s16 x, y, z, yadd; s16 sx, shy, by; u8 dep; } dot_t;
 
 static const s16 *sin1024;
-static dot_t dot[NDOTS];
+/* the dots in part_work (8 KB): .bss reached the master stack at
+ * 0x0603F000 (sh/sh.ld) */
+#define dot ((dot_t *)part_work)
 static u16 dottaul[NDOTS];
 static u8 pal[768], pal2[768];
 static u8 depth1[128], depth2a[128], depth2b[128];  /* colours per depth */

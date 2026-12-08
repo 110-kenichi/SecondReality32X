@@ -154,6 +154,7 @@ AGENTS.md に詳しい。要点:
 - フレームバッファへの 1 バイトの 0x00 書き込みは無視される (ares も同じ。
   `md/m32x/bus-internal.cpp`)。
 - ROM を毎フレーム大量に読むと非常に遅い。表は SDRAM に作り直す。
+- マスターのスタックは 0x0603F000 から下へ伸びる。`.bss` (最後が part_work) がそこに届くと、part_work の終わりを書くパート (LNS&ZOOM の rotpic、MNTSCRL・RAYSCRL のログ) がスタックを壊す (2026-12-08: _end 0x0603F0E0 で LNS→ZOOM が真っ黒のまま止まった、ares で再現)。MINVBALL の dot を part_work へ移し (_end 0x0603D0E0)、`sh/sh.ld` の ASSERT で 4KB の余裕を検査する。
 - スレーブの合成がジョブの途中に割り込むと、マスターが待つ。
 
 ### PC での検証 (リポジトリに入っていない)

@@ -102,6 +102,11 @@ SECTIONS {
 		__end = _end;
 		end = _end;
 	} > ram
+	/* the master stack goes down from 0x0603F000 (sh/start.s): .bss must
+	 * end below it with room for the stack (2026-12-08: .bss reached
+	 * 0x0603F0E0, LNS&ZOOM's rotpic at the end of part_work wrote over
+	 * the stack). 4 KB: the builds of 2026-12-07 ran with about 1.5 KB */
+	ASSERT(_end <= 0x0603F000 - 0x1000, "SDRAM: .bss reaches the master stack")
 
 	.eh_frame 0 (NOLOAD) :
 	{
