@@ -81,6 +81,7 @@ void rayscrl_init(void);
 int rayscrl_frame(u32 steps70);
 void minvball_init(void);
 int minvball_frame(u32 steps70);
+void minvball_slave(u32 kind, u32 a, const void *b, u32 seq);   /* slave SH2 job */
 void endscrl_init(void);
 int endscrl_frame(u32 steps70);
 void cred_init(void);

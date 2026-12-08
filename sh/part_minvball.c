@@ -42,6 +42,7 @@
 #include "demo.h"
 #include "video.h"
 #include "work.h"
+#include "split.h"
 #ifdef PART_PROF
 #include "frt.h"
 #include "text.h"
@@ -140,46 +141,75 @@ static void draw_background(void)
     while (MARS_VDP_FBCTL & MARS_VDP_FEN) ;
 }
 
-/* drawdots' maths (ASM.ASM:63-178) for every dot: screen places into
- * sx / shy / by (-1 = not drawn) and the gravity step */
+/* drawdots' maths (ASM.ASM:63-178) for one dot: screen places into
+ * sx / shy / by (-1 = not drawn) and the gravity step. Each dot on its
+ * own: the two SH2s share them (below). */
+static RAMCODE void dot_one(dot_t *d)
+{
+    d->sx = d->shy = d->by = -1;
+    /* depth: high words of z*cos and x*sin (ASM.ASM:63-72) */
+    s16 bp = (s16)((s16)(((s32)d->z * rotcos) >> 16) -
+                   (s16)(((s32)d->x * rotsin) >> 16) + 9000);
+    if (bp == 0)
+        return;                         /* the original would fault */
+    s32 v = (s32)d->x * rotcos + (s32)d->z * rotsin;   /* :74-81 */
+    v >>= 8;                                          /* :82-83 */
+    v += v >> 3;                                      /* :85-90 */
+    s16 sx = (s16)(hw_div(v, bp) + 160);                     /* :92-93 */
+    if ((u16)sx > 319)
+        return;                         /* @@2: no shadow, no ball, no gravity */
+    s16 shy = (s16)(hw_div(0x80000L, bp) + 100);             /* :100-103 */
+    if ((u16)shy > 199)
+        return;                         /* @@2 */
+    d->sx = sx;
+    d->shy = shy;
+    /* gravity (:122-136) */
+    d->yadd = (s16)(d->yadd + gravity);
+    s16 ny = (s16)(d->y + d->yadd);
+    if (ny >= gravitybottom) {
+        s16 m = (s16)(-d->yadd * gravityd);           /* imul, low word */
+        d->yadd = (s16)(m >> 4);
+        ny = (s16)(ny + d->yadd);
+    }
+    d->y = ny;
+    s16 by = (s16)(hw_div((s32)d->y << 6, bp) + 100);      /* :137-141 */
+    if ((u16)by > 199)
+        return;                         /* @@3: no ball */
+    d->by = by;
+    /* depth colour: (bp >> 6) & ~3 is a byte offset into a dword
+     * table (:162-163, :172): entry bp >> 8 */
+    d->dep = (u8)(((u16)bp >> 8) & 127);
+}
+
+/* the dots by units of DOT_U over both SH2s (sh/split.h; user decision
+ * 2026-12-08 "ボールの計算を 2 つの SH2 で分ける": on hardware 2 steps took
+ * M 9000, 3 steps 14000 FRT, so frames with 2 steps went over a VBlank).
+ * A dot is one 16-byte cache line (part_work is 16-byte aligned), so the
+ * two CPUs never write the same line. */
+#define DOT_U      32
+#define DOT_UNITS  (NDOTS / DOT_U)
+
+static RAMCODE void dot_unit(u32 u)
+{
+    dot_t *d = &dot[u * DOT_U];
+    for (int k = 0; k < DOT_U; k++)
+        dot_one(d + k);
+}
+
+RAMCODE void minvball_slave(u32 kind, u32 a, const void *b, u32 seq)
+{
+    (void)kind; (void)a; (void)b;
+    u32 tag = SPLIT_SLAVE_TAG(seq);
+    cache_purge();              /* the dots and the step's values as the master wrote them */
+    SPLIT(1, tag, DOT_UNITS, dot_unit(u), );
+}
+
 static void dots_step(void)
 {
-    for (int k = 0; k < NDOTS; k++) {
-        dot_t *d = &dot[k];
-        d->sx = d->shy = d->by = -1;
-        /* depth: high words of z*cos and x*sin (ASM.ASM:63-72) */
-        s16 bp = (s16)((s16)(((s32)d->z * rotcos) >> 16) -
-                       (s16)(((s32)d->x * rotsin) >> 16) + 9000);
-        if (bp == 0)
-            continue;                   /* the original would fault */
-        s32 v = (s32)d->x * rotcos + (s32)d->z * rotsin;   /* :74-81 */
-        v >>= 8;                                          /* :82-83 */
-        v += v >> 3;                                      /* :85-90 */
-        s16 sx = (s16)(hw_div(v, bp) + 160);                     /* :92-93 */
-        if ((u16)sx > 319)
-            continue;                   /* @@2: no shadow, no ball, no gravity */
-        s16 shy = (s16)(hw_div(0x80000L, bp) + 100);             /* :100-103 */
-        if ((u16)shy > 199)
-            continue;                   /* @@2 */
-        d->sx = sx;
-        d->shy = shy;
-        /* gravity (:122-136) */
-        d->yadd = (s16)(d->yadd + gravity);
-        s16 ny = (s16)(d->y + d->yadd);
-        if (ny >= gravitybottom) {
-            s16 m = (s16)(-d->yadd * gravityd);           /* imul, low word */
-            d->yadd = (s16)(m >> 4);
-            ny = (s16)(ny + d->yadd);
-        }
-        d->y = ny;
-        s16 by = (s16)(hw_div((s32)d->y << 6, bp) + 100);      /* :137-141 */
-        if ((u16)by > 199)
-            continue;                   /* @@3: no ball */
-        d->by = by;
-        /* depth colour: (bp >> 6) & ~3 is a byte offset into a dword
-         * table (:162-163, :172): entry bp >> 8 */
-        d->dep = (u8)(((u16)bp >> 8) & 127);
-    }
+    split_post(JOB_MINV, 0, 0, DOT_UNITS);
+    u32 w = SPLIT(0, 0, DOT_UNITS, dot_unit(u), );
+    SPLIT_REST(w, DOT_UNITS, dot_unit(u));
+    cache_purge();              /* the slave's dots for main_step and draw_dots */
 }
 
 /* one pass of MAIN.C:196-282 (while (repeat--) { ... }) */
