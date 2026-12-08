@@ -83,13 +83,17 @@ static vctx *ctx[2];
 #if defined(__sh__) || defined(__SH2__)
 #define HOTF __attribute__((section(".u2_hot")))
 #define HOT  __attribute__((section(".u2_hot"), noinline, used))
+/* the fill's functions, together (sh/sh.ld: __u2_fill_start..end) */
+#define HOTFILL __attribute__((section(".u2_hot.fill"), noinline, used))
 extern u32 _u2_ovl_start[], _u2_ovl_end[], _u2_ovl_load[];
+extern u8 _u2_fill_start[], _u2_fill_end[];
 /* 32 / 32 by the SH7604 division unit (sh/hw.h hw_div): the same
  * quotient as C's / (toward zero), not libgcc's __sdivsi3 */
 #define VDIV(n, d)  hw_div((s32)(n), (s32)(d))
 #else
 #define HOTF
 #define HOT  __attribute__((noinline))
+#define HOTFILL __attribute__((noinline))
 #define VDIV(n, d)  ((s32)(n) / (s32)(d))
 #endif
 
@@ -596,8 +600,10 @@ static HOTF u16 *newclip(vctx *x, u16 *si, u16 *di, u16 dx, u16 flags)
  *
  * The unit code is in section .u2_hot with the object code (HOT, above). */
 
-/* inside fill_unit: inlined (one function per unit, as the original's
- * loops) */
+/* The fill's code must fit the SH2's 4 KB cache with room for its data:
+ * each piece is one function, called from its places (2026-12-08
+ * hardware p18diag: fill_unit with them inlined at every place was
+ * about 9 KB, the row preparation took twice ares' time) */
 #define HOTIN  static inline __attribute__((always_inline))
 
 /* list record (u16): n, colour, gouraud, top vertex, top Y, bottom Y,
@@ -640,7 +646,7 @@ typedef struct {
 
 /* flat span [a, b] (drawfill_nrm :121-176, a <= b): bytes to a 4-byte
  * boundary, then 32-bit words */
-HOTIN void span_flat(volatile u8 *row, int a, int b, u8 c)
+static HOTFILL void span_flat(volatile u8 *row, int a, int b, u8 c)
 {
     volatile u8 *p = row + a, *e = row + b + 1;
     while (((u32)p & 3) && p < e)
@@ -675,7 +681,7 @@ HOTIN void span_copy(volatile u8 *row, const u8 *src, int a, int b)
  * pixel (left odd) and the 2-pixel blocks between, each with the value
  * the original writes there; 1 pixel a write (2026-12-08 hardware, U2E
  * p18diag: 4 pixels a 32-bit write averaged 21730 against 18191) */
-HOTIN void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int xa, int xb)
+static HOTFILL void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int xa, int xb)
 {
     s16 ax = r, dx = l;
     u16 bx = lc, cx = rc;
@@ -770,7 +776,7 @@ HOTIN void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int xa, int x
 
 /* one polygon (record r), rows b0..b1-1 only; w: the unit's ranges
  * (w->inorder: every pixel) */
-HOTIN void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
+static HOTFILL void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
 {
     int n = r[0];
     int grd = r[2];
@@ -928,7 +934,7 @@ HOTIN void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
 
 /* the pixels left of row y (none drawn: all) from the background or the
  * clear colour */
-HOTIN void gaps_row(volatile u8 *row, int y, const cov_row *cv)
+static HOTFILL void gaps_row(volatile u8 *row, int y, const cov_row *cv)
 {
     int xx = 0;
     for (int i = 0; i <= (cv ? cv->n : 0); i++) {
@@ -947,7 +953,7 @@ HOTIN void gaps_row(volatile u8 *row, int y, const cov_row *cv)
 /* unit u: rows 4u..4u+3 by the SH2 cpu (0 master, 1 slave): the
  * polygons of both lists that reach the unit (the master's list, then
  * the slave's: the original's order), drawn last first */
-static HOT void fill_unit(u32 u, u32 cpu)
+static HOTFILL void fill_unit(u32 u, u32 cpu)
 {
     int b0 = u * UNIT_ROWS, b1 = b0 + UNIT_ROWS;
     int gaps = job_bg || job_clear;
@@ -1069,7 +1075,7 @@ u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
 /* FRT ticks of both SH2s together: rotate / project, hidden / light,
  * clip, list (and the object's chains); fill: unit work but writes,
  * writes (spans, gouraud rows, gaps); where the code runs */
-u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at;
+u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at, visu_diag_fill_bytes;
 static void diag_list(const vctx *x)
 {
     for (const u16 *r = x->l0; r < x->lp; ) {
@@ -1387,6 +1393,9 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     }
     visu_diag_fill_at = (u32)unit_p;
     visu_diag_geo_at = (u32)drawobject;
+#if defined(__sh__) || defined(__SH2__)
+    visu_diag_fill_bytes = (u32)(_u2_fill_end - _u2_fill_start);
+#endif
 #endif
 }
 

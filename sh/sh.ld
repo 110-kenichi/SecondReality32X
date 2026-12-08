@@ -120,6 +120,11 @@ SECTIONS {
 	.u2_ovl (_part_work + 128 * 1024 - VISU_OVL_BYTES) : AT(LOADADDR(.data) + SIZEOF(.data))
 	{
 		__u2_ovl_start = .;
+		/* the fill's functions in a row (sh/visu.c HOTFILL): the
+		 * cache holds them together */
+		__u2_fill_start = .;
+		*(.u2_hot.fill)
+		__u2_fill_end = .;
 		*(.u2_hot)
 		. = ALIGN(0x4);
 		__u2_ovl_end = .;

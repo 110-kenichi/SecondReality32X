@@ -334,7 +334,8 @@ static u32 prof_r, prof_rv, prof_x, prof_xv;
 static u32 prof_xg, prof_xp, prof_xc, prof_xf, prof_xt, prof_xo, prof_xn;  /* of the X frame */
 #ifdef U2_DIAG
 extern u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
-extern u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at;
+extern u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at,
+           visu_diag_fill_bytes;
 static u32 prof_xd[6];
 #endif
 /* (lines of 20 characters at most: the text is cut at x 320)
@@ -378,15 +379,17 @@ static void prof_show(void)
     prof_line(2, "G", visu_prof_geo, 7, " P", visu_prof_fill, 7, 0, 0, 0);
 #ifdef U2_DIAG
     {   /* 4: U, O, where the fill (F) and the object (G) code runs: S
-         * SDRAM, R ROM (in the 10 lines a CRT shows) */
+         * SDRAM, R ROM; Z the fill code's bytes (in the 10 lines a CRT
+         * shows, 20 characters) */
         char buf[24], *q = buf;
         u32 fa = visu_diag_fill_at >> 24 & 0xDF, ga = visu_diag_geo_at >> 24 & 0xDF;
         q = text_str(q, "U"); q = text_udec(q, visu_prof_units, 2);
         q = text_str(q, " O"); q = text_udec(q, visu_prof_sobj, 2);
-        q = text_str(q, " F:");
+        q = text_str(q, " F");
         q = text_str(q, fa == 0x06 ? "S" : fa == 0x02 ? "R" : "-");
-        q = text_str(q, " G:");
+        q = text_str(q, " G");
         q = text_str(q, ga == 0x06 ? "S" : ga == 0x02 ? "R" : "-");
+        q = text_str(q, " Z"); q = text_udec(q, visu_diag_fill_bytes, 5);
         text_draw(4, 2 + 3 * TEXT_CH, buf);
     }
 #else
