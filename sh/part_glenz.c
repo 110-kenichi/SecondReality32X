@@ -619,6 +619,12 @@ static void pass2(void)
 
 /* ng_pass3 (:66-159): merge this list with the last one; where the XOR
  * of the colours differs, page = colour | bgpic */
+#ifdef PART_PROF
+/* FRT counts of the last render: 0 transform + polylist + add_faces,
+ * 1 pass2, 2 pass3, 3 copy; fill_n bytes pass3 wrote, copy_n bytes copied */
+static u16 prof_t[4];
+static u32 fill_n, copy_n;
+#endif
 static int frow;                /* row of the fill position */
 static void fill(u32 from, u32 to, u8 col)
 {
@@ -629,6 +635,9 @@ static void fill(u32 from, u32 to, u8 col)
         if (x1 > 320) x1 = 320;
         u8 *d = VRAM + frow * 320;
         const u8 *s = W->bg[frow];
+#ifdef PART_PROF
+        fill_n += x1 - x0;
+#endif
         if (s)
             for (u32 x = x0; x < x1; x++) d[x] = col | s[x];
         else
@@ -674,6 +683,9 @@ static void copy_changed(void)
         if (b < a)
             continue;
         a >>= 2; b >>= 2;
+#ifdef PART_PROF
+        copy_n += (u32)(b - a + 1) * 4;
+#endif
         const u32 *s = (const u32 *)(VRAM + y * 320);
         volatile u32 *d = (volatile u32 *)IMG_LINE(y);
         for (int i = a; i <= b; i++)
@@ -688,6 +700,10 @@ static void copy_changed(void)
 
 static void render(void)        /* MAIN.C:586-638 */
 {
+#ifdef PART_PROF
+    u16 q00 = frt_read();
+    fill_n = copy_n = 0;
+#endif
     cur ^= 1;                   /* ng_init :26-47 */
     nec = 1;
     for (int y = 0; y < 200; y++) W->nep[y] = 0;
@@ -703,9 +719,23 @@ static void render(void)        /* MAIN.C:586-638 */
         polylist(epolysb, 1);
         add_faces();
     }
+#ifdef PART_PROF
+    u16 q0 = frt_read();
+    prof_t[0] = (u16)(q0 - q00);
+    pass2();
+    u16 q1 = frt_read();
+    pass3();
+    u16 q2 = frt_read();
+    copy_changed();
+    u16 q3 = frt_read();
+    prof_t[1] = (u16)(q1 - q0);
+    prof_t[2] = (u16)(q2 - q1);
+    prof_t[3] = (u16)(q3 - q2);
+#else
     pass2();
     pass3();
     copy_changed();
+#endif
     for (int a = 0; a < 48; a++)        /* the copper (:395-402) */
         demo_dac[a] = pal[a];
 }
@@ -843,9 +873,23 @@ int glenz_frame(u32 steps70)
             render();
 #ifdef PART_PROF
             u16 p1 = frt_read();
-            char buf[24], *q = buf;
+            /* 1: R all, S steps this frame; 2: T transform..add_faces,
+             * A pass2, B pass3; 3: C copy, F bytes filled, K bytes copied
+             * (hundreds) */
+            char buf[40], *q = buf;
             q = text_str(q, "R"); q = text_udec(q, (u16)(p1 - p0), 5);
+            q = text_str(q, " S"); q = text_udec(q, steps70, 1);
             text_draw(4, 2, buf);
+            q = buf;
+            q = text_str(q, "T"); q = text_udec(q, prof_t[0], 5);
+            q = text_str(q, " A"); q = text_udec(q, prof_t[1], 5);
+            q = text_str(q, " B"); q = text_udec(q, prof_t[2], 5);
+            text_draw(4, 2 + TEXT_CH, buf);
+            q = buf;
+            q = text_str(q, "C"); q = text_udec(q, prof_t[3], 5);
+            q = text_str(q, " F"); q = text_udec(q, fill_n / 100, 3);
+            q = text_str(q, " K"); q = text_udec(q, copy_n / 100, 3);
+            text_draw(4, 2 + 2 * TEXT_CH, buf);
 #endif
         }
         present();
