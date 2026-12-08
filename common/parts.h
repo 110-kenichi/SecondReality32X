@@ -33,7 +33,7 @@ enum {
 
 /* First part to run (make DEFS="-DSTART_PART=n"). Ported: ALKU (0), U2A (1), PAM (2), BEGLOGO, GLENZ (4), TUNNELI (5), TECHNO (6), PANIC (7), MNTSCRL (8), LNS&ZOOM (9), PLZPART (10), MINVBALL (11), RAYSCRL (12), 3DSINFLD (13), JPLOGO (14), ENDLOGO (16), ENDSCRL (17), U2E (18), CRED (19). */
 #ifndef START_PART
-#define START_PART PART_BEGLOGO
+#define START_PART PART_ALKU
 #endif
 
 /* Music order to start from when the demo starts at a part: the C++
