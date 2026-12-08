@@ -79,7 +79,6 @@
 #define DATA_W1        37       /* W1DTA.BIN as s8 */
 #define DATA_W2        38       /* W2DTA.BIN as s8 */
 #define DATA_LOOP      39       /* THELOOP.INC blocks */
-#define DATA_W2S       56       /* COMAN_A: w2 from WAVE.H */
 
 #define COLS           160
 #define COL_UNIT       16       /* columns a unit (sh/coman_col.S: cache) */
@@ -147,12 +146,10 @@ static u8 pal[768];
  * with the low word: S = s' << 16 (w1 at base), D = d' << 16 | 1 (w2 at
  * base + 65536).
  *
- * COMAN_A (case A of 2026-12-06): w2 is not read but made from WAVE.H as
- * MAIN.C:191-195 (data 56, tools/make_data.py coman_w2small, checked there
- * against W2DTA.BIN): i = d', k1 = (5 i >> 5) & 1023, k2 = (i >> 4) & 1023,
- * w2 = T[a[1024 + k1] + a[3072 + k2]] with the small tables at base and w1
- * at base - 65536 (S = s' << 16 | 0xFFFF). D = R1 = 5 i << 17 (k1 = R1 >>
- * 22; 5 i mod 32768 as i is mod 32768), R2 = i << 18 (k2 = R2 >> 22). */
+ * Case A of 2026-12-06 (w2 made from WAVE.H as MAIN.C:191-195 instead of
+ * read) was tried on 2026-12-08 with this order: about 19 instructions
+ * more a block; hardware X 28000 against 19650 without it, so dropped
+ * (user decision 2026-12-08). */
 #define COMAN_V0   0xFFF9EC00u
 #define COMAN_K1   (0xFFFAEC00u - 65535u)
 
@@ -160,17 +157,8 @@ typedef struct {
     u32 s, d, xs, ys;                   /* S, D and their adds */
     u32 v, kk, step;                    /* V, K, K's add a row */
     volatile u16 *p;                    /* the frame buffer word of the next row */
-#ifdef COMAN_A
-    u32 r2, dr2;                        /* R2 and its add */
-#endif
 } coman_st;
 void coman_run(coman_st *c, const coman_blk *b, u32 n, const s8 *base);   /* sh/coman_col.S */
-
-#ifdef COMAN_A
-#define COMAN_SLO   0xFFFFu
-#else
-#define COMAN_SLO   0u
-#endif
 
 /* the C version of sh/coman_col.S (the host harness checks this one;
  * COMAN_SELFTEST compares the two on the SH-2). Rows go up by `up` words
@@ -180,20 +168,11 @@ static void run_c(coman_st *c, const coman_blk *b, u32 n, const s8 *base, s32 up
 {
     u32 s = c->s, d = c->d, v = c->v, kk = c->kk;
     volatile u16 *p = c->p;
-#ifdef COMAN_A
-    u32 r2 = c->r2;
-#endif
     for (; n; n--, b++) {
         s += c->xs;
         d += c->ys;
         s32 bx = base[(s32)(s << 16 | s >> 16)];
-#ifdef COMAN_A
-        r2 += c->dr2;
-        u32 i1 = (d >> 1 | 0x80000000u) >> 21, i2 = (r2 >> 2 | 0xC0000000u) >> 20;
-        bx += base[base[i1] + base[i2]];
-#else
         bx += base[(s32)(d << 16 | d >> 16)];
-#endif
         bx += b->bxa;
         if ((s32)v < (s32)((u32)bx << 16)) {
             u16 col = (u16)((((u32)(bx + b->dxa) & 0xFF) >> 1) * 0x0101u);
@@ -212,9 +191,6 @@ static void run_c(coman_st *c, const coman_blk *b, u32 n, const s8 *base, s32 up
     c->v = v;
     c->kk = kk;
     c->p = p;
-#ifdef COMAN_A
-    c->r2 = r2;
-#endif
 }
 
 #ifdef COMAN_SELFTEST
@@ -230,17 +206,10 @@ static RAMCODE void col_start(coman_st *c, u32 a)
     s32 xh = cj.xs[a] >> 1, yh = cj.ys[a] >> 1;     /* even: exact */
     u32 s = (u16)((cj.xw & ~1) + cj.xs[a]) >> 1;    /* si / 2 */
     u32 i = (u16)((cj.yw & ~1) + 1 + cj.ys[a]) >> 1; /* di / 2 */
-    c->s = s << 16 | COMAN_SLO;
+    c->s = s << 16;
     c->xs = (u32)xh << 16;
-#ifdef COMAN_A
-    c->d = 5 * i << 17;
-    c->ys = (u32)(5 * yh) << 17;
-    c->r2 = i << 18;
-    c->dr2 = (u32)yh << 18;
-#else
     c->d = i << 16 | 1;
     c->ys = (u32)yh << 16;
-#endif
     c->v = COMAN_V0;
     c->kk = COMAN_K1;
     c->step = 0x0A00;
@@ -252,9 +221,6 @@ static RAMCODE void col_half(coman_st *c)
 {
     c->xs <<= 1;
     c->ys <<= 1;
-#ifdef COMAN_A
-    c->dr2 <<= 1;
-#endif
     c->kk = 2 * c->kk + 0x10000u;
     c->step = 0x1400;
 }
@@ -449,7 +415,7 @@ void coman_init(void)
     sin1024 = (const s16 *)demo_data(DATA_DOTSIN, 0);
     {
         /* part_work (cached): w1 twice at 0 (64 KB); then w2 twice at
-         * 64 KB, or COMAN_A the small tables at 64 KB (see run_c). The
+         * 64 KB (see run_c). The
          * slave purges its cache at each job. (2026-12-06 with the
          * column by column order: cached 23000, cache-through 14800 in
          * ares; the columns of a unit block range by block range read
@@ -459,17 +425,10 @@ void coman_init(void)
         const u8 *s1 = demo_data(DATA_W1, 0);
         for (int i = 0; i < 65536; i++)
             w[i] = s1[i & 32767];
-#ifdef COMAN_A
-        const u8 *t = demo_data(DATA_W2S, 0);
-        for (int i = 0; i < 4096; i++)
-            w[65536 + i] = t[i];
-        wt = (const s8 *)(w + 65536);
-#else
         const u8 *s2 = demo_data(DATA_W2, 0);
         for (int i = 0; i < 65536; i++)
             w[65536 + i] = s2[i & 32767];
         wt = (const s8 *)w;
-#endif
     }
     {
         const u8 *d = demo_data(DATA_LOOP, 0);

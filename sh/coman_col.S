@@ -9,17 +9,14 @@
 ! block range (sh/part_coman.c unit), so the columns next to each other
 ! read the same cache lines.
 !
-! c: +0 S (s' << 16 | 0, swap.w = the w1 offset s'; COMAN_A: | 0xFFFF,
-! offset s' - 65536), +4 D (d' << 16 | 1, swap.w = 65536 + d', the w2
-! table; COMAN_A: R1 = 5 i << 17), +8 / +12 their adds, +16 V, +20 K,
-! +24 K's add a row, +28 the frame buffer word, +32 R2 = i << 18 and +36
-! its add (COMAN_A).
+! c: +0 S (s' << 16, swap.w = the w1 offset s'), +4 D (d' << 16 | 1,
+! swap.w = 65536 + d', the w2 table), +8 / +12 their adds, +16 V, +20 K,
+! +24 K's add a row, +28 the frame buffer word.
 !
 ! Registers: r1 V (ax << 16 | fraction), r2 K (the seeko add), r3 S, r4 D,
 ! r5 / r6 their adds, r7 bx << 16, r8 base, r9 frame buffer, r10 block,
 ! r11 -320 (one row up), r12 blocks left, r13 colour word, r14 K's add a
-! row, r0 temporary. COMAN_A: r4 R1, r6 R2, MACL / MACH their adds, r13
-! also a temporary in the seek.
+! row, r0 temporary.
 
 	.section .data.ramcode,"awx",@progbits
 	.align	2
@@ -43,15 +40,7 @@ _coman_run:
 	mov.l	@(20,r4),r2
 	mov.l	@(24,r4),r14
 	mov.l	@(28,r4),r9
-#ifdef COMAN_A
-	mov.l	@(12,r4),r0
-	lds	r0,macl
-	mov.l	@(36,r4),r0
-	lds	r0,mach
-	mov.l	@(32,r4),r6
-#else
 	mov.l	@(12,r4),r6
-#endif
 	mov.l	@(4,r4),r4
 	mov	#-80,r11
 	shll2	r11			! -320
@@ -59,35 +48,9 @@ _coman_run:
 	add	r5,r3			! add si, xsina
 	swap.w	r3,r0
 	mov.b	@(r0,r8),r7		! mov bx, fs:[si]
-#ifdef COMAN_A
-	sts	macl,r0
-	add	r0,r4			! R1: 5 i << 17
-	sts	mach,r0
-	add	r0,r6			! R2: i << 18
-	mov	r4,r0			! 1024 + (5 i >> 5) & 1023
-	sett
-	rotcr	r0
-	shlr16	r0
-	shlr2	r0
-	shlr2	r0
-	shlr	r0
-	mov.b	@(r0,r8),r13		! wavesin[k1] / 5 + 40
-	mov	r6,r0			! 3072 + (i >> 4) & 1023
-	sett
-	rotcr	r0
-	sett
-	rotcr	r0
-	shlr16	r0
-	shlr2	r0
-	shlr2	r0
-	mov.b	@(r0,r8),r0		! wavesin[k2] / 6 + 44
-	add	r13,r0
-	mov.b	@(r0,r8),r0		! (... - 84) * 7 / 9 = w2
-#else
 	add	r6,r4			! add di, ysina
 	swap.w	r4,r0
 	mov.b	@(r0,r8),r0
-#endif
 	add	r0,r7			! add bx, gs:[di]
 	mov.w	@r10,r0
 	add	r0,r7			! add bx, const
@@ -128,9 +91,6 @@ _coman_run:
 	mov.l	r1,@(16,r0)
 	mov.l	r2,@(20,r0)
 	mov.l	r9,@(28,r0)
-#ifdef COMAN_A
-	mov.l	r6,@(32,r0)
-#endif
 	mov.l	@r15+,r14
 	mov.l	@r15+,r13
 	mov.l	@r15+,r12
