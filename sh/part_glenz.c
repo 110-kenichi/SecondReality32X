@@ -131,6 +131,11 @@ typedef struct {
                                  * wipes end (790) and then while it has
                                  * stale pixels */
     s16 scnt[50];               /* stale pixels in the row */
+#ifdef GLENZ_CMP
+    u32 rowbuf[2][80];          /* p3cmp: per CPU, the row put together
+                                 * byte by byte (as e68ee96) */
+    u8 wmode;                   /* p3cmp: 0 rowbuf, 1 words (this frame) */
+#endif
 } gz_work;
 typedef char gz_work_fits[sizeof(gz_work) <= PART_WORK_BYTES ? 1 : -1];
 #define W ((gz_work *)part_work)
@@ -726,6 +731,42 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
         const u8 *s = W->bg[yrow];
         const u32 *sw = (const u32 *)s;
         volatile u32 *d = (volatile u32 *)IMG_LINE(yrow);
+#ifdef GLENZ_CMP
+        if (!W->wmode) {        /* e68ee96: rowbuf in SDRAM, then a copy */
+            u8 *rb = (u8 *)W->rowbuf[cpu];
+            int a4 = a & ~3, b4 = b | 3, x = a4, kk = 0;
+            u8 cc = 0;
+            while (kk < n && ex[kk] <= x)
+                cc ^= ec[kk++];
+            while (x <= b4) {
+                int nx = kk < n && ex[kk] <= b4 ? ex[kk] : b4 + 1;
+                if (lc)
+                    for (; x < nx; x++) {
+                        u8 m = (u8)(1 << (x & 7));
+                        if (lc[x] == cc && (st[x >> 3] & m)) {
+                            rb[x] = 0;
+                            continue;
+                        }
+                        if (st[x >> 3] & m) {
+                            st[x >> 3] &= (u8)~m;
+                            W->scnt[yrow - 150]--;
+                        }
+                        lc[x] = cc;
+                        rb[x] = s ? cc | s[x] : cc;
+                    }
+                else if (s)
+                    for (; x < nx; x++) rb[x] = cc | s[x];
+                else
+                    for (; x < nx; x++) rb[x] = cc;
+                while (kk < n && ex[kk] == nx)
+                    cc ^= ec[kk++];
+            }
+            const u32 *rw = (const u32 *)rb;
+            for (int i = a4 >> 2; i <= b4 >> 2; i++)
+                d[i] = rw[i];
+            continue;
+        }
+#endif
         u32 col = 0;
         int k = 0;
         while (k < n && ex[k] <= (a & ~3))
@@ -808,6 +849,10 @@ static void render(void)        /* MAIN.C:586-638 */
 #ifdef PART_PROF
     u16 q0 = frt_read();
     prof_t[0] = (u16)(q0 - q00);
+#endif
+#ifdef GLENZ_CMP
+    W->wmode ^= 1;      /* every other frame (the slave reads it after
+                         * its cache_purge) */
 #endif
     split_post(JOB_GLENZ, 0, 0, GZ_UNITS);
     u32 w = SPLIT(0, 0, GZ_UNITS, gz_unit(u, 0), );
@@ -977,6 +1022,27 @@ int glenz_frame(u32 steps70)
             q = text_str(q, " J"); q = text_udec(q, prof_t[1], 5);
             q = text_str(q, " U"); q = text_udec(q, prof_u, 2);
             text_draw(4, 2 + TEXT_CH, buf);
+#ifdef GLENZ_CMP
+            /* 3: per way, J over its last 32 frames: B rowbuf (e68ee96)
+             * average / maximum, W words (direct) average / maximum */
+            static u32 jsum[2], jn[2];
+            static u16 jmx[2], javg[2], jmax[2];
+            u32 m = W->wmode;
+            jsum[m] += prof_t[1];
+            if (prof_t[1] > jmx[m]) jmx[m] = prof_t[1];
+            if (++jn[m] == 32) {
+                javg[m] = (u16)(jsum[m] / 32);
+                jmax[m] = jmx[m];
+                jsum[m] = jn[m] = 0;
+                jmx[m] = 0;
+            }
+            q = buf;
+            q = text_str(q, "B"); q = text_udec(q, javg[0], 5);
+            q = text_str(q, " "); q = text_udec(q, jmax[0], 5);
+            q = text_str(q, " W"); q = text_udec(q, javg[1], 5);
+            q = text_str(q, " "); q = text_udec(q, jmax[1], 5);
+            text_draw(4, 2 + 2 * TEXT_CH, buf);
+#endif
 #endif
         }
         present();
