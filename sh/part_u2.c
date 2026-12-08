@@ -335,27 +335,13 @@ static u32 prof_xg, prof_xp, prof_xc, prof_xf, prof_xt, prof_xo, prof_xn;  /* of
 #ifdef U2_DIAG
 extern u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
 extern u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at,
-           visu_diag_fill_bytes, visu_diag_mode, visu_diag_gm, visu_diag_gs;
+           visu_diag_fill_bytes;
 static u32 prof_xd[6];
-/* G and P by the frames' mode (sh/visu.c visu_frame, by turns): 0 all
- * new (objects shared in two parts of about the same polygons, units
- * start from rec_snaps' state), 1 the sharing as before, 2 the edge walk
- * as before, 3 all as before */
-static u32 prof_gsum[4], prof_msum[4], prof_mn[4], prof_xm, prof_xgm, prof_xgs;
-static void prof_line(int i, const char *a, u32 va, int na, const char *b,
-                      u32 vb, int nb, const char *c, u32 vc, int nc);
-/* line i: mode d's G, P and G + P averages */
-static void prof_mode(int i, int d)
-{
-    static const char *const lab[4] = { "0G", "1G", "2G", "3G" };
-    u32 n = prof_mn[d], g = n ? prof_gsum[d] / n : 0, p = n ? prof_msum[d] / n : 0;
-    prof_line(i, lab[d], g, 5, "P", p, 5, "S", g + p, 5);
-}
 #endif
 /* (lines of 20 characters at most: the text is cut at x 320)
  * 1: R this frame, V its VBlanks, F currframe; 2: X the most, V, F its
  * currframe; 3: G drawing the objects (both SH2s), P filling (both);
- * 4: C waiting for the clear, U the slave's units (of 50), O the
+ * 4: C waiting for the clear, U the slave's units (of 25), O the
  * slave's objects / all; 5: T rotating / projecting (master), K frames
  * drawn again, L most list words; 6, 7: the X frame's G P, T and O / all
  * (C: 0 now, the clear is in the fill units) */
@@ -386,37 +372,40 @@ static void prof_show(void)
             prof_xd[i] = visu_diag_g[i];
         prof_xd[4] = visu_diag_f[0];
         prof_xd[5] = visu_diag_f[1];
-        prof_xm = visu_diag_mode;
-        prof_xgm = visu_diag_gm;
-        prof_xgs = visu_diag_gs;
 #endif
     }
-#ifdef U2_DIAG
-    prof_gsum[visu_diag_mode & 3] += visu_prof_geo;
-    prof_msum[visu_diag_mode & 3] += visu_prof_fill;
-    prof_mn[visu_diag_mode & 3]++;
-#endif
     prof_line(0, "R", prof_r, 7, " V", prof_rv, 2, " F", (u32)currframe, 5);
     prof_line(1, "X", prof_x, 7, " V", prof_xv, 2, " F", prof_xf, 5);
     prof_line(2, "G", visu_prof_geo, 7, " P", visu_prof_fill, 7, 0, 0, 0);
 #ifdef U2_DIAG
-    prof_mode(3, 1);                    /* 4: mode 1 (10 lines a CRT shows) */
+    {   /* 4: U, O, where the fill (F) and the object (G) code runs: S
+         * SDRAM, R ROM; Z the fill code's bytes (in the 10 lines a CRT
+         * shows, 20 characters) */
+        char buf[24], *q = buf;
+        u32 fa = visu_diag_fill_at >> 24 & 0xDF, ga = visu_diag_geo_at >> 24 & 0xDF;
+        q = text_str(q, "U"); q = text_udec(q, visu_prof_units, 2);
+        q = text_str(q, " O"); q = text_udec(q, visu_prof_sobj, 2);
+        q = text_str(q, " F");
+        q = text_str(q, fa == 0x06 ? "S" : fa == 0x02 ? "R" : "-");
+        q = text_str(q, " G");
+        q = text_str(q, ga == 0x06 ? "S" : ga == 0x02 ? "R" : "-");
+        q = text_str(q, " Z"); q = text_udec(q, visu_diag_fill_bytes, 5);
+        text_draw(4, 2 + 3 * TEXT_CH, buf);
+    }
 #else
     prof_line(3, "C", visu_prof_clr, 6, " U", visu_prof_units, 2, " O", visu_prof_sobj, 2);
 #endif
     prof_line(4, "T", visu_prof_xf, 6, " K", visu_prof_redo, 3, " L", visu_prof_words, 5);
     prof_line(5, "G", prof_xg, 7, " P", prof_xp, 7, 0, 0, 0);
-#ifndef U2_DIAG
     prof_line(6, "T", prof_xt, 6, " O", prof_xo, 2, "/", prof_xn, 2);
-#else
-    /* 7: mode 2, 8: mode 0, 9: mode 3 (G, P, S = G + P averages); 10:
-     * the X frame's objects' time on the master (M) and the slave (S), D
-     * its mode */
+#ifdef U2_DIAG
+    /* the X frame, FRT ticks of both SH2s together: 8: A rotate /
+     * project, B hidden / light; 9: C clip, D list (and chains); 10: E
+     * the fill units */
     {
-        prof_mode(6, 2);
-        prof_mode(7, 0);
-        prof_mode(8, 3);
-        prof_line(9, "M", prof_xgm, 6, " S", prof_xgs, 6, " D", prof_xm, 1);
+        prof_line(7, "A", prof_xd[0], 7, " B", prof_xd[1], 7, 0, 0, 0);
+        prof_line(8, "C", prof_xd[2], 7, " D", prof_xd[3], 7, 0, 0, 0);
+        prof_line(9, "E", prof_xd[4], 7, 0, 0, 0, 0, 0, 0);
         visu_diag_recs = visu_diag_rows = visu_diag_area = visu_diag_garea = 0;
     }
 #endif
@@ -533,10 +522,6 @@ static void common_init(int e)
     flip_pending = pal_pending = 0;
 #ifdef PART_PROF
     prof_x = 0;
-#ifdef U2_DIAG
-    for (int i = 0; i < 4; i++)
-        prof_gsum[i] = prof_msum[i] = prof_mn[i] = 0;
-#endif
 #endif
 }
 

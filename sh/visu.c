@@ -52,8 +52,6 @@ static const u16 *avistan;
 #define UNIT_SH   3
 #define UNIT_ROWS (1 << UNIT_SH)
 #define UNITS     (200 >> UNIT_SH)
-/* words a unit after a record's first: its edge walk state (rec_snaps) */
-#define SNAP_W    9
 #define NOLINK    0xFFFF
 
 /* One SH2's drawing state (both SH2s draw objects, sh/visu.c below):
@@ -76,7 +74,6 @@ typedef struct {
     int omin, omax;
     u32 xf, nobj;               /* PART_PROF */
     u32 g_hl, g_clip, g_add;    /* U2_DIAG: FRT ticks */
-    u32 g_cpu;                  /* U2_DIAG: its objects' time */
     u16 head[UNITS], tail[UNITS], oh[UNITS], ot[UNITS];
 } vctx;
 static vctx *ctx[2];
@@ -124,7 +121,6 @@ void visu_loadobject(v_object *o, const u8 *d)
     o->v0 = 0;
     o->n0 = 0;
     o->plnum = 1;
-    o->pl[0] = 0;
     o->name = "";
     for (;;) {
         const u8 *d0 = d;
@@ -151,10 +147,6 @@ void visu_loadobject(v_object *o, const u8 *d)
         }
         d = d0 + l + 8;
     }
-    o->npoly = 0;
-    if (o->pl[0])                       /* draw_polylist's list: l[2].. 0 */
-        for (const u16 *l = o->pl[0] + 2; *l; l++)
-            o->npoly++;
 }
 
 static void calc_rotate(int count, v_vlist *dest, const v_vlist *src, const v_rmatrix *r);
@@ -627,11 +619,6 @@ static const vctx *job_c[2];
 static const u8 *job_bg;                /* the gaps: from this picture */
 static u32 job_clear;                   /* or this colour + 1 (0: none) */
 static u32 job_kind;                    /* 0 fill units, 1 objects */
-#ifdef U2_DIAG
-static u32 job_dmode;                   /* the frame's fill mode (fill_unit) */
-u32 visu_diag_mode;                     /* of the last frame */
-static u32 diag_frames;
-#endif
 static void (*unit_p)(u32 u, u32 cpu);
 
 /* The fill of a unit (8 rows) goes near to far: the unit's polygons are
@@ -655,7 +642,6 @@ typedef struct {
     cov_row cov[UNIT_ROWS];
     int ovf;
     int inorder;                /* every pixel, no ranges */
-    int dm;                     /* U2_DIAG: the frame's mode */
     u32 f_tot, f_wr;            /* U2_DIAG: FRT ticks of units, writes */
 } unit_work;
 
@@ -775,16 +761,9 @@ static HOTFILL void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int 
  * is full (w->ovf) */
 #define WT0 do { } while (0)
 #define WT1 do { } while (0)
-#ifdef U2_DIAG
-#define NOWRITE (w->dm == 1)    /* mode 1: no pixels written */
-#else
-#define NOWRITE 0
-#endif
 #define SPAN_OUT(xa, xb) do { \
     WT0; \
-    if (NOWRITE) \
-        ; \
-    else if (grd) \
+    if (grd) \
         row_grd(row, l, rr, lcv, rcv, (xa), (xb)); \
     else \
         span_flat(row, (xa), (xb), color); \
@@ -807,7 +786,6 @@ typedef struct {
     const s16 *X, *Y;
     const u16 *GR, *SX;
     const s16 *SG;
-    u16 *snap;                  /* (nu - 1) * SNAP_W words */
 } rec_v;
 
 HOTIN int rec_units(const u16 *r)
@@ -820,8 +798,7 @@ HOTIN void rec_view(const u16 *r, rec_v *v)
     int n = r[0], nu = rec_units(r);
     v->n = n;
     v->grd = r[2];
-    v->snap = (u16 *)r + R_HEAD + nu;
-    v->X = (const s16 *)(v->snap + SNAP_W * (nu - 1));
+    v->X = (const s16 *)r + R_HEAD + nu;
     v->Y = v->X + n;
     v->GR = (const u16 *)(v->Y + n);
     v->SX = v->GR + (v->grd ? n : 0);
@@ -903,72 +880,6 @@ HOTIN void edge_skip(edge_st *e, int k)
     e->cury += k;
 }
 
-/* Each unit after the polygon's first starts from the walk's state at its
- * first row, written here at list_add (SNAP_W words a unit: lx, rx as
- * hi / lo, lc, rc, lhig, rhig, si << 8 | di; si 0xFF: the polygon has
- * ended), so that no unit walks the edges from the top again (2026-12-08
- * hardware p18diag: the edge walks and the lists took 36% of the fill,
- * 8-row units 17% less than 4-row ones) */
-HOTIN void rec_snaps(u16 *r)
-{
-    rec_v v;
-    rec_view(r, &v);
-    int nu = rec_units(r);
-    if (nu < 2)
-        return;
-    edge_st e;
-    edge_top(&e, r);
-    int u0 = (s16)r[4] >> UNIT_SH, end = 0;
-    u16 *q = v.snap;
-    for (int k = 1; k < nu; k++, q += SNAP_W) {
-        s16 t = (s16)((u0 + k) << UNIT_SH);
-        while (!end && e.cury < t) {
-            int cnt = edge_seg(&e, &v);
-            if (cnt < 0) {
-                end = 1;
-                break;
-            }
-            edge_skip(&e, cnt < t - e.cury ? cnt : t - e.cury);
-        }
-        q[0] = (u16)((u32)e.lx >> 16);
-        q[1] = (u16)e.lx;
-        q[2] = (u16)((u32)e.rx >> 16);
-        q[3] = (u16)e.rx;
-        q[4] = e.lc;
-        q[5] = e.rc;
-        q[6] = (u16)e.lhig;
-        q[7] = (u16)e.rhig;
-        q[8] = (u16)(end ? 0xFF00 : (e.si << 8 | e.di));
-    }
-}
-
-/* the walk at the first row of the polygon's k-th unit (k >= 1); 0: the
- * polygon has ended before */
-HOTIN int edge_unit(edge_st *e, const rec_v *v, const u16 *r, int k)
-{
-    const u16 *q = v->snap + SNAP_W * (k - 1);
-    if ((q[8] >> 8) == 0xFF)
-        return 0;
-    e->si = q[8] >> 8;
-    e->di = q[8] & 0xFF;
-    int dr = e->di == 0 ? v->n - 1 : e->di - 1;     /* the right edge */
-    e->lx = (s32)((u32)q[0] << 16 | q[1]);
-    e->rx = (s32)((u32)q[2] << 16 | q[3]);
-    e->lc = q[4];
-    e->rc = q[5];
-    e->lhig = (s16)q[6];
-    e->rhig = (s16)q[7];
-    e->cury = (s16)((((s16)r[4] >> UNIT_SH) + k) << UNIT_SH);
-    e->la = (s32)((u32)v->SX[2 * e->si] << 16 | v->SX[2 * e->si + 1]);
-    e->ra = (s32)((u32)v->SX[2 * dr] << 16 | v->SX[2 * dr + 1]);
-    e->lca = e->rca = 0;
-    if (v->grd) {
-        e->lca = (u16)v->SG[e->si];
-        e->rca = (u16)v->SG[dr];
-    }
-    return 1;
-}
-
 /* one polygon (record r), rows b0..b1-1 only; w: the unit's ranges
  * (w->inorder: every pixel) */
 static HOTFILL void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
@@ -978,15 +889,7 @@ static HOTFILL void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
     int grd = v.grd;
     u8 color = (u8)r[1];
     edge_st e;
-    int k = (b0 >> UNIT_SH) - ((s16)r[4] >> UNIT_SH);
-#ifdef U2_DIAG
-    if (w->dm == 3)                     /* mode 3: from the top */
-        k = 0;
-#endif
-    if (k <= 0)
-        edge_top(&e, r);
-    else if (!edge_unit(&e, &v, r, k))
-        return;
+    edge_top(&e, r);
     for (;;) {
         int y = e.cury;
         if (y >= b1)
@@ -994,17 +897,11 @@ static HOTFILL void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
         int cnt = edge_seg(&e, &v);
         if (cnt < 0)
             return;
-        if (y + cnt <= b0) {            /* above the unit (mode 3) */
+        if (y + cnt <= b0) {            /* above the unit: the same sums */
             edge_skip(&e, cnt);
             continue;
         }
-#ifdef U2_DIAG
-        if (w->dm == 2) {               /* mode 2: the edges only */
-            edge_skip(&e, cnt);
-            continue;
-        }
-#endif
-        if (y < b0) {                   /* (mode 3) */
+        if (y < b0) {
             edge_skip(&e, b0 - y);
             cnt -= b0 - y;
             y = b0;
@@ -1120,14 +1017,6 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
     int nr = 0;
     w->ovf = 0;
     w->inorder = 0;
-#ifdef U2_DIAG
-    /* the frame's mode (visu_diag_mode): 1 no pixels written, 2 the
-     * edges only (no rows), 3 each unit walks the edges from the top
-     * (not from rec_snaps' state) */
-    w->dm = (int)job_dmode;
-    if (w->dm == 1 || w->dm == 2)
-        gaps = 0;
-#endif
     for (int c = 0; c < 2; c++) {
         const vctx *x = job_c[c];
         if (!x)
@@ -1240,13 +1129,12 @@ u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
  * clip, list (and the object's chains); fill: unit work but writes,
  * writes (spans, gouraud rows, gaps); where the code runs */
 u32 visu_diag_g[4], visu_diag_f[2], visu_diag_fill_at, visu_diag_geo_at, visu_diag_fill_bytes;
-u32 visu_diag_gm, visu_diag_gs;    /* the master's, the slave's objects */
 static void diag_list(const vctx *x)
 {
     for (const u16 *r = x->l0; r < x->lp; ) {
         int n = r[0], grd = r[2];
         int nu = (((s16)r[5] - 1) >> UNIT_SH) - ((s16)r[4] >> UNIT_SH) + 1;
-        const s16 *X = (const s16 *)r + R_HEAD + nu + SNAP_W * (nu - 1), *Y = X + n;
+        const s16 *X = (const s16 *)r + R_HEAD + nu, *Y = X + n;
         s32 a2 = 0;
         for (int i = 0; i < n; i++) {
             int j = i + 1 == n ? 0 : i + 1;
@@ -1258,7 +1146,7 @@ static void diag_list(const vctx *x)
         visu_diag_area += (u32)a2 / 2;
         if (grd)
             visu_diag_garea += (u32)a2 / 2;
-        r += R_HEAD + nu + SNAP_W * (nu - 1) + n * (grd ? 3 : 2) + 2 * n + (grd ? n : 0);
+        r += R_HEAD + nu + n * (grd ? 3 : 2) + 2 * n + (grd ? n : 0);
     }
 }
 #endif
@@ -1315,7 +1203,7 @@ static HOTF void list_add(vctx *x, const u16 *P)
         return;                         /* height zero, nothing to do */
     int u0 = dx >> UNIT_SH, u1 = (bp - 1) >> UNIT_SH;
     int nu = u1 - u0 + 1;
-    if (x->lp + R_HEAD + nu + SNAP_W * (nu - 1) + 6 * n > x->lend) {
+    if (x->lp + R_HEAD + nu + 6 * n > x->lend) {
         if (!x->seq) {
             x->ovf = 1;                 /* the frame again by the master */
             return;
@@ -1344,7 +1232,6 @@ static HOTF void list_add(vctx *x, const u16 *P)
     }
     if (u0 < x->omin) x->omin = u0;
     if (u1 > x->omax) x->omax = u1;
-    q += SNAP_W * (nu - 1);             /* rec_snaps, below */
     for (int i = 0; i < n; i++) q[i] = P[P_X(i)];
     q += n;
     for (int i = 0; i < n; i++) q[i] = P[P_Y(i)];
@@ -1377,10 +1264,6 @@ static HOTF void list_add(vctx *x, const u16 *P)
             sg[k] = (u16)g;
     }
     x->lp = sg + (grd ? n : 0);
-#ifdef U2_DIAG
-    if (job_dmode != 3)                 /* p18diag modes 2, 3: the old way */
-#endif
-    rec_snaps(r);
 }
 
 /* _draw_polylist (ADRAW.ASM:437-604), v / pv / n: x's vrot, pvv, nrot */
@@ -1493,14 +1376,7 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
 #endif
     if (job_kind) {
         vctx *x = ctx[1];
-#ifdef U2_DIAG
-        u16 t0 = frt_read();
-#define G_FIN x->g_cpu = (u16)(frt_read() - t0)
-#else
-#define G_FIN
-#endif
-        SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), G_FIN);
-#undef G_FIN
+        SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), );
     } else {
         void (*f)(u32, u32) = unit_p;
         SPLIT(1, tag, UNITS, f(u, 1), );
@@ -1528,56 +1404,12 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
 #endif
     u32 t0 = vbl_ticks32(0);
 #endif
-    /* the objects in two parts of about the same number of polygons
-     * (visible objects' npoly): the master 0..k-1, the slave n-1..k */
-    u32 k = 0;
-    {
-        u32 tot = 0, acc = 0;
-        for (u32 i = 0; i < n; i++)
-            if (obj[i]->flags & F_VISIBLE)
-                tot += (u32)obj[i]->npoly;
-        while (k < n) {
-            u32 wk = (obj[k]->flags & F_VISIBLE) ? (u32)obj[k]->npoly : 0;
-            if (2 * acc + wk > tot)
-                break;
-            acc += wk;
-            k++;
-        }
-    }
-    int fixed = 1;
-#ifdef U2_DIAG
-    /* by turns, modes 0..3: bit 0 the sharing as before (each SH2
-     * takes the next object until they meet), bit 1 the old edge walk
-     * (no rec_snaps in list_add, every unit walks from the top): 0 all
-     * new, 3 all old */
-    visu_diag_mode = diag_frames++ & 3;
-    fixed = !(visu_diag_mode & 1);
-    job_dmode = (visu_diag_mode & 2) ? 3 : 0;   /* fill_unit's mode 3 */
-    s->g_cpu = 0;
-    u16 tg = frt_read();
-#endif
     m->seq = s->seq = 0;
     job_obj = obj;
     job_nobj = n;
     job_kind = 1;
     split_post(JOB_U2, 1, 0, n);
-    u32 w;
-    if (fixed) {
-        /* split_lo at k first: the slave stops above k; the claims stay
-         * safe if it took one below before (sh/split.h) */
-        SPLIT_CT(split_lo) = split_tag | k;
-        for (w = 0; w < k; w++) {
-            u32 h = SPLIT_CT(split_hi);
-            if (SPLIT_TAG(h) == split_tag && w >= SPLIT_NUM(h))
-                break;
-            if (!m->ovf)
-                geo_unit(m, w, 0);
-        }
-    } else
-        w = SPLIT(0, 0, n, if (!m->ovf) geo_unit(m, u, 0), );
-#ifdef U2_DIAG
-    m->g_cpu = (u16)(frt_read() - tg);
-#endif
+    u32 w = SPLIT(0, 0, n, if (!m->ovf) geo_unit(m, u, 0), );
     SPLIT_REST(w, n, if (!m->ovf) geo_unit(m, u, 0));
     cache_purge();                      /* the slave's list */
 #ifdef PART_PROF
@@ -1590,8 +1422,6 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     visu_diag_g[1] = m->g_hl + s->g_hl;
     visu_diag_g[2] = m->g_clip + s->g_clip;
     visu_diag_g[3] = m->g_add + s->g_add;
-    visu_diag_gm = m->g_cpu;
-    visu_diag_gs = s->g_cpu;
 #endif
     if (m->ovf || s->ovf) {
 #ifdef PART_PROF
@@ -1685,7 +1515,4 @@ void visu_init(void *work, u32 bytes, void *work2, u32 bytes2)
     projaddy = 100;
     projaspect = 225;
     job_bg = 0;
-#ifdef U2_DIAG
-    diag_frames = 0;
-#endif
 }
