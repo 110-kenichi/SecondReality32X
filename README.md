@@ -1,9 +1,16 @@
 # SecondReality32X
 
-Second Reality (Future Crew, 1993) のメガドライブ + 32X 移植 (作業中)。
+Second Reality (Future Crew, 1993) のメガドライブ + 32X 移植 (非公式のファン移植、作業中)。
+Future Crew・原作者・SEGA とは関係ありません。
 
-現在の段階: パートの移植 (ALKU、PAM、BEGLOGO、TUNNELI、MNTSCRL、MINVBALL、RAYSCRL、ENDLOGO、ENDSCRL、LNS&ZOOM。
-次は PLZPART)。音楽は MUSIC0 / MUSIC1 (68000 がシーケンス、スレーブ SH2 が PWM で合成)。
+現在の段階: DDSTARS 以外の全パートを移植済み。ALKU から ENDSCRL まで通しで動く
+(実機 = フラッシュカートで確認しながら作業中)。音楽は MUSIC0 / MUSIC1
+(68000 がシーケンス、スレーブ SH2 が PWM で合成)。描画は SH2 2 基で分担。
+NTSC 60Hz、320x200 8bpp。
+
+ライセンス: `LICENSE.txt`。原作のソースとデータ (https://github.com/mtuomi/SecondReality) と
+同じく Unlicense。第三者のコード (marsdev 由来の起動コード、SEGA の 32X 起動プログラム) は
+`LICENSE.txt` の 4。
 
 作業を引き継ぐときは `docs/HANDOFF.md` から読む。作業ルールは `AGENTS.md`、
 設計は `docs/design.md`、移植の計画は `docs/parts.md`、音楽は `docs/sound.md`。
