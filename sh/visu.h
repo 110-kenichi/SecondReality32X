@@ -70,8 +70,6 @@ typedef struct {                    /* CD.H s_object (the fields used) */
 
 /* VISU.C vis_loadobject: the converted chunk file at d */
 void visu_loadobject(v_object *o, const u8 *d);
-/* VISU.C vis_drawobject */
-void visu_drawobject(v_object *o);
 
 /* ACALC.ASM */
 void visu_applyrmatrix(v_rmatrix *dest, const v_rmatrix *apply);
@@ -84,18 +82,24 @@ void visu_cameraangle(u16 a);
 /* AVIDM1.ASM m1o_init / m11_init (the projection values; no mode set),
  * and the library's static state as an EXE starts with it (ADATA.ASM,
  * ADRAW.ASM poly1 / poly2, ADRAWCLP.ASM clipvisfl, AVIDFILL.ASM) */
-void visu_init(void *work, u32 bytes);
-/* the least work area visu_init takes (4-byte aligned): rotated
- * vertices, normals, projected vertices, poly1 / poly2, afilldiv, the
- * fill code (sh/visu.c, about 4 KB) and the polygon list (the rest) */
-#define VISU_WORK_MIN  (VISU_MAXV * 16 + VISU_MAXN * 8 + VISU_MAXV * 8 + \
-                        (2 * 104 + 16) * 2 + 1024 + 4096 + 8192)
+/* work: afilldiv, the fill code, then each SH2's state, buffers and
+ * polygon list (sh/visu.c vctx); with work2 the slave's are there, else
+ * the two share the rest of work */
+void visu_init(void *work, u32 bytes, void *work2, u32 bytes2);
+/* one SH2's state and buffers (without the list) */
+#define VISU_CTX_BYTES (512 + VISU_MAXV * 16 + VISU_MAXN * 8 + \
+                        VISU_MAXV * 8 + (2 * 104 + 16) * 2)
+/* the least work area visu_init takes (4-byte aligned): afilldiv, the
+ * fill code (sh/visu.c, about 4 KB) and both SH2s' parts with 8 KB of
+ * list each */
+#define VISU_WORK_MIN  (1024 + 4096 + 2 * (VISU_CTX_BYTES + 8192))
 
-/* a frame: the polygons drawn between these go to a list that both SH2s
- * fill (sh/visu.c); bg: 320x200 copied first (U2A), or 0 */
-void visu_frame_begin(const u8 *bg);
-void visu_frame_end(void);
-/* the slave's part of the fill (JOB_U2, sh/slave.c) */
+/* a frame (VISU.C vis_drawobject for each of obj[0..n-1], far to near):
+ * both SH2s draw the objects to polygon lists, then fill the lists
+ * (sh/visu.c); bg: 320x200 copied first (U2A), or 0; clear: the screen
+ * first set to colour c (U2E vid_clear255) */
+void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n);
+/* the slave's part (JOB_U2, sh/slave.c) */
 void visu_slave(u32 kind, u32 a, const void *b, u32 seq);
 
 /* where the fill writes: image line 0, 320 bytes a line (sh/video.h) */

@@ -22,11 +22,17 @@
 #include "demo.h"
 #include "job.h"
 #include "split.h"
+#include "video.h"
 #ifdef PART_PROF
 #include "frt.h"
 u32 visu_prof_fill;             /* FRT counts filling (both SH2s) */
 u32 visu_prof_units;            /* units the slave did */
-u32 visu_prof_xf;               /* FRT counts rotating / projecting */
+u32 visu_prof_xf;               /* FRT counts rotating / projecting (master) */
+u32 visu_prof_clr;              /* FRT counts waiting for the screen clear */
+u32 visu_prof_geo;              /* FRT counts drawing the objects (both) */
+u32 visu_prof_sobj;             /* objects the slave drew */
+u32 visu_prof_words;            /* most list words of a fill */
+u32 visu_prof_redo;             /* frames drawn again (a list full) */
 #endif
 
 #define DATA_VISUTAN  54        /* AVISTAN.INC (tools/make_data.py) */
@@ -40,11 +46,34 @@ static s32 projmulx, projmuly, projaddx, projaddy;
 static u16 projaspect;
 static const u16 *avistan;
 
-/* rotated vertices, normals, projected vertices of the object being drawn
- * (VISU.C: o->v, o->n, o->pv; used only inside vis_drawobject) */
-static v_vlist *vrot;           /* VISU_MAXV (in the part's work area) */
-static v_nlist *nrot;           /* VISU_MAXN */
-static v_pvlist *pvv;           /* VISU_MAXV */
+/* fill units: rows 4u..4u+3 */
+#define UNIT_SH   2
+#define UNIT_ROWS (1 << UNIT_SH)
+#define UNITS     (200 / UNIT_ROWS)
+#define NOLINK    0xFFFF
+
+/* One SH2's drawing state (both SH2s draw objects, sh/visu.c below):
+ * rotated vertices, normals, projected vertices of the object being drawn
+ * (VISU.C: o->v, o->n, o->pv; used only inside vis_drawobject), poly1 /
+ * poly2, the clip counters, and its polygon list with the per-unit chains
+ * (head / tail: word offsets from l0 of the unit's first / last record;
+ * oh / ot the same for the object being drawn). */
+typedef struct {
+    v_vlist *vrot;              /* VISU_MAXV */
+    v_nlist *nrot;              /* VISU_MAXN */
+    v_pvlist *pvv;              /* VISU_MAXV */
+    u16 *polys;                 /* POLYS_N */
+    int clipcount;
+    u16 clipvisfl;              /* ADRAWCLP.ASM:22, never cleared */
+    u16 *l0, *lp, *lend;
+    int seq;                    /* the master alone: flush when full */
+    int ovf;                    /* the list was full: the frame again, seq */
+    int clr;                    /* the master: feed the screen clear */
+    int omin, omax;
+    u32 xf, nobj;               /* PART_PROF */
+    u16 head[UNITS], tail[UNITS], oh[UNITS], ot[UNITS];
+} vctx;
+static vctx *ctx[2];
 
 /* SH7604 division unit, 64 / 32 signed (DVSR, DVDNTH, DVDNTL: writing
  * DVDNTL starts it, DVDNTL is the quotient). The master's interrupts do
@@ -100,23 +129,25 @@ void visu_loadobject(v_object *o, const u8 *d)
 static void calc_rotate(int count, v_vlist *dest, const v_vlist *src, const v_rmatrix *r);
 static void calc_nrotate(int count, v_nlist *dest, const v_nlist *src, const v_rmatrix *r);
 static u16 calc_project(int count, v_pvlist *dest, const v_vlist *src);
-static void draw_polylist(const u16 *l, const u8 *d, int f);
+static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f);
 
-void visu_drawobject(v_object *o)
+static void drawobject(vctx *x, v_object *o)
 {
     if (!(o->flags & F_VISIBLE))
         return;
 #ifdef PART_PROF
     u16 t0 = frt_read();
+    x->nobj++;
 #endif
+    v_vlist *vrot = x->vrot;
     calc_rotate(o->vnum, vrot, o->v0, o->r);
     if (o->flags & F_GOURAUD)
-        calc_nrotate(o->nnum, nrot, o->n0, o->r);
+        calc_nrotate(o->nnum, x->nrot, o->n0, o->r);
     else
-        calc_nrotate(o->nnum1, nrot, o->n0, o->r);
-    u16 vf = calc_project(o->vnum, pvv, vrot);
+        calc_nrotate(o->nnum1, x->nrot, o->n0, o->r);
+    u16 vf = calc_project(o->vnum, x->pvv, vrot);
 #ifdef PART_PROF
-    visu_prof_xf += (u16)(frt_read() - t0);
+    x->xf += (u16)(frt_read() - t0);
 #endif
     if (vf)
         return;                         /* object was completely out of screen */
@@ -129,7 +160,7 @@ void visu_drawobject(v_object *o)
             a = b;
         }
     }
-    draw_polylist(o->pl[a], o->pd, o->flags);
+    draw_polylist(x, o->pl[a], o->pd, o->flags);
 }
 
 /* ---------------- ACALC.ASM ---------------- */
@@ -271,11 +302,8 @@ void visu_cameraangle(u16 a)
 #define P_VX(i)   (40 + 2 * (i))
 #define P_GR(i)   (72 + 2 * (i))
 #define POLYS_N   (2 * PW + 16)
-static u16 *polys;              /* POLYS_N (in the part's work area) */
-#define POLY1     (&polys[0])
-#define POLY2     (&polys[PW])
-
-static u16 clipvisfl;           /* ADRAWCLP.ASM:22, never cleared */
+#define POLY1     (&x->polys[0])
+#define POLY2     (&x->polys[PW])
 
 /* newlight (ADRAW.ASM:20) */
 static const s16 newlight[3] = { 12118, 10603, 3030 };
@@ -315,15 +343,13 @@ static int hidden(const v_nlist *n, const v_vlist *v)
 
 /* -------- ADRAWCLP.ASM -------- */
 
-static int clipcount;
-
 /* NEWCLIPNEXT / ZCLIPGETVX's list step: 0 at the end of the list */
-static inline int clip_next(int *si)
+static inline int clip_next(vctx *x, int *si)
 {
-    int dx = clipcount - 1;
+    int dx = x->clipcount - 1;
     if (dx < 1)
         return 0;
-    clipcount = dx;
+    x->clipcount = dx;
     if (dx > 1)
         (*si)++;
     else
@@ -331,11 +357,11 @@ static inline int clip_next(int *si)
     return 1;
 }
 
-static inline void clip_head(const u16 *s, u16 *d)
+static inline void clip_head(vctx *x, const u16 *s, u16 *d)
 {
     d[P_SIDES] = s[P_SIDES];
     d[P_COLOR] = s[P_COLOR];
-    clipcount = (u16)(s[P_SIDES] + 1);
+    x->clipcount = (u16)(s[P_SIDES] + 1);
     d[P_FLAGS] = s[P_FLAGS];
     d[3] = s[3];
     d[P_X(-1)] = 0x7fff;                /* for CLIPADDVX */
@@ -345,18 +371,18 @@ static inline void clip_head(const u16 *s, u16 *d)
  * coordinate's word (0: X, 1: Y), dir +1 keeps c >= lim (up, left),
  * -1 keeps c <= lim (down, right). NEWCLIPCALC (:36-93) with
  * newclip_grd (:24-34). */
-static void clip_side(const u16 *s, u16 *d, int c, s16 lim, int dir, int grd)
+static void clip_side(vctx *x, const u16 *s, u16 *d, int c, s16 lim, int dir, int grd)
 {
     int o = c ^ 1;
     int si = 0, bx = 0, di = 0;
-    clip_head(s, d);
+    clip_head(x, s, d);
 #define CV(i)  ((s16)s[8 + 2 * (i) + c])
 #define VIS(i) (dir * ((s32)CV(i) - lim))
     if (VIS(si) >= 0)
         goto L2;
 L1:
     bx = si;
-    if (!clip_next(&si))
+    if (!clip_next(x, &si))
         goto L0;
     if (VIS(si) <= 0)
         goto L1;
@@ -372,7 +398,7 @@ L2:
         }
     }
     bx = si;
-    if (!clip_next(&si))
+    if (!clip_next(x, &si))
         goto L0;
     if (VIS(si) >= 0)
         goto L2;
@@ -420,7 +446,7 @@ L0:
 
 /* ZCLIPCLIP (:123-194): the farther vertex (ties: the first one, bp)
  * and the nearer cut at z = clip, projected with z = clip */
-static u16 zclip(int bpv, int bxv, s32 clip, s16 *ox, s16 *oy)
+static u16 zclip(const v_vlist *vrot, int bpv, int bxv, s32 clip, s16 *ox, s16 *oy)
 {
     const v_vlist *f = &vrot[bxv], *n = &vrot[bpv];
     if (!(f->z > n->z)) {
@@ -442,23 +468,25 @@ static u16 zclip(int bpv, int bxv, s32 clip, s16 *ox, s16 *oy)
 }
 
 /* clipnear (:244-296) */
-static u16 clipnear(const u16 *s, u16 *d)
+static u16 clipnear(vctx *xc, const u16 *s, u16 *d)
 {
+    vctx *x = xc;
+    const v_vlist *vrot = x->vrot;
     s32 clip = projclipz[0];
     int si = 0, di = 0, bp, bx;
-    s16 x, y;
-    clip_head(s, d);
+    s16 px, py;
+    clip_head(x, s, d);
     bx = s[P_VX(0)];
     if (clip <= vrot[bx].z)
         goto L2;
 L1:                                     /* last point hidden */
     bp = bx;
-    if (!clip_next(&si))
+    if (!clip_next(x, &si))
         goto L0;
     bx = s[P_VX(si)];
     if (clip >= vrot[bx].z)
         goto L1;
-    clipvisfl |= zclip(bp, bx, clip, &x, &y);
+    x->clipvisfl |= zclip(vrot, bp, bx, clip, &px, &py);
     goto ADDVX;
 L2:                                     /* last point visible: ZCLIPADDVISVX */
     {
@@ -471,21 +499,21 @@ L2:                                     /* last point visible: ZCLIPADDVISVX */
         }
     }
     bp = bx;
-    if (!clip_next(&si))
+    if (!clip_next(x, &si))
         goto L0;
     bx = s[P_VX(si)];
     if (clip <= vrot[bx].z)
         goto L2;
-    clipvisfl |= zclip(bp, bx, clip, &x, &y);
+    x->clipvisfl |= zclip(vrot, bp, bx, clip, &px, &py);
     {                                   /* ZCLIPADDVX, then to hidden */
         int back = 1;
         goto ADD;
 ADDVX:
         back = 0;
 ADD:
-        if (!((s16)d[P_X(di - 1)] == x && (s16)d[P_Y(di - 1)] == y)) {
-            d[P_X(di)] = (u16)x;
-            d[P_Y(di)] = (u16)y;
+        if (!((s16)d[P_X(di - 1)] == px && (s16)d[P_Y(di - 1)] == py)) {
+            d[P_X(di)] = (u16)px;
+            d[P_Y(di)] = (u16)py;
             d[P_GR(di)] = d[P_GR(di - 1)];
             di++;
         }
@@ -495,11 +523,11 @@ ADD:
     }
 L0:
     d[P_SIDES] = (u16)di;
-    return clipvisfl;
+    return x->clipvisfl;
 }
 
 /* newclip (:484-551): returns the clipped list (poly1 or poly2) */
-static u16 *newclip(u16 *si, u16 *di, u16 dx, u16 flags)
+static u16 *newclip(vctx *x, u16 *si, u16 *di, u16 dx, u16 flags)
 {
     int grd = (flags & F_GOURAUD) != 0;
     u8 dh = dx >> 8, dl = (u8)dx;
@@ -509,24 +537,24 @@ static u16 *newclip(u16 *si, u16 *di, u16 dx, u16 flags)
         return si;
     }
     if ((dl & VF_NEAR) && si[P_SIDES]) {
-        u16 al = clipnear(si, di);
+        u16 al = clipnear(x, si, di);
         t = si; si = di; di = t;
         dl |= (u8)al;
     }
     if ((dl & VF_UP) && si[P_SIDES]) {
-        clip_side(si, di, 1, (s16)projclipy[0], 1, grd);
+        clip_side(x, si, di, 1, (s16)projclipy[0], 1, grd);
         t = si; si = di; di = t;
     }
     if ((dl & VF_DOWN) && si[P_SIDES]) {
-        clip_side(si, di, 1, (s16)projclipy[1], -1, grd);
+        clip_side(x, si, di, 1, (s16)projclipy[1], -1, grd);
         t = si; si = di; di = t;
     }
     if ((dl & VF_LEFT) && si[P_SIDES]) {
-        clip_side(si, di, 0, (s16)projclipx[0], 1, grd);
+        clip_side(x, si, di, 0, (s16)projclipx[0], 1, grd);
         t = si; si = di; di = t;
     }
     if ((dl & VF_RIGHT) && si[P_SIDES]) {
-        clip_side(si, di, 0, (s16)projclipx[1], -1, grd);
+        clip_side(x, si, di, 0, (s16)projclipx[1], -1, grd);
         t = si; si = di; di = t;
     }
     return si;
@@ -562,17 +590,19 @@ extern u8 _u2_hot_start[], _u2_hot_end[];
 #define HOTIN  static inline __attribute__((always_inline))
 
 /* list record (u16): n, colour, gouraud, top vertex, top Y, bottom Y,
- * X[n], Y[n], GR[n] (gouraud only) */
+ * the next record's offset for each unit the rows top..bottom-1 reach
+ * (NOLINK: the last), X[n], Y[n], GR[n] (gouraud only), the edge slopes
+ * (list_add) */
 #define R_HEAD   6
-#define REC_LEN(r) (R_HEAD + (r)[0] * ((r)[2] ? 3 : 2))
-#define UNIT_ROWS 8
-#define UNITS     25
 
-static u16 *lst0, *lstp, *lst_end;
 static const u16 *afd;                  /* afilldiv (in the work area) */
 /* the job (written by the master before split_post) */
-static const u16 *job_l0, *job_l1;
+static const vctx *job_c[2];
 static const u8 *job_bg;
+static u32 job_kind;                    /* 0 fill units, 1 objects */
+#ifdef U2_DIAG
+u32 job_var;                            /* 1: row_grd_b (frames by turns) */
+#endif
 static void (*unit_p)(u32 u);
 
 /* flat span [a, b] (drawfill_nrm :121-176, a <= b): bytes to a 4-byte
@@ -595,10 +625,99 @@ HOTIN void span_flat(volatile u8 *row, int a, int b, u8 c)
         *p++ = c;
 }
 
-#define PX(row, x, c) do { if ((unsigned)(x) < 320) (row)[x] = (c); } while (0)
 
-/* one gouraud row (drawfill_grd :240-522): l, r = edge x, lc, rc colours */
+/* one gouraud row (drawfill_grd :240-522): l, r = edge x, lc, rc colours.
+ * The original writes the right end pixel (right even), the left end
+ * pixel (left odd), then the 2-pixel blocks between: together every pixel
+ * left..right once. Here they are made left to right and written 4 a
+ * time (32 bits) where a whole aligned word is inside, else 1 a time. */
+#define EMIT(cv) do {                                                   \
+    u32 c_ = (cv);                                                      \
+    if ((u32)(x - a0) < na) {                                           \
+        w = w << 8 | c_;                                                \
+        if ((x & 3) == 3)                                               \
+            *(volatile u32 *)(row + x - 3) = w;                         \
+    } else if ((unsigned)x < 320)                                       \
+        row[x] = (u8)c_;                                                \
+    x++;                                                                \
+} while (0)
+
 HOTIN void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc)
+{
+    s16 ax = r, dx = l;
+    u16 bx = lc, cx = rc;
+    if (ax == dx)
+        return;
+    if (!(ax < dx)) {
+        u16 t = bx; bx = cx; cx = t;
+        s16 s = ax; ax = dx; dx = s;
+    }
+    dx--;
+    u16 color1 = cx, color2 = bx;
+    s16 left = ax, right = dx;
+    u16 lefts = (u16)(left + 1) >> 1;
+    u16 dxr = (u16)(right - 1) >> 1;
+    s16 blocks = (s16)(dxr - lefts + 1);
+    /* the aligned words inside left..right and inside the screen */
+    int xs = left < 0 ? 0 : left, xe = right > 319 ? 319 : right;
+    int a0 = (xs + 3) & ~3, a1 = (xe + 1) & ~3;
+    u32 na = a1 > a0 ? (u32)(a1 - a0) : 0;
+    u32 w = 0;
+    int x = left;
+    if (left & 1)
+        EMIT(color1 >> 8);
+    if (blocks > 0) {
+        u16 diff = (u16)(color1 - color2);
+        s16 adder;
+        if ((s16)diff >= 0)
+            adder = (s16)(u16)(((u32)diff * afd[blocks]) >> 16);
+        else {
+            u16 t = (u16)(((u32)(u16)-diff * afd[blocks]) >> 16);
+            adder = (s16)(u16)-t;
+        }
+        int k = 2 * blocks;
+        if ((adder >= 128 || adder <= -128) && (adder >= 400 || adder <= -400)) {
+            /* gouraud1 (:333-389): 1 pixel steps of adder / 2; pixel
+             * x0 + j has color2 + (k - 1 - j) d */
+            s16 d = adder >> 1;
+            u16 v = (u16)(color2 + (u16)((k - 1) * d));
+            for (int j = 0; j < k; j++) {
+                EMIT(v >> 8);
+                v = (u16)(v - d);
+            }
+        } else if (!(adder >= 128 || adder <= -128) && blocks >= 4) {
+            /* gouraud4 (:450-512): 4 pixel steps of adder * 2; value g
+             * = color2 - d4 + (m - 1 - g) d4, pixel x0 + j has value
+             * (j + sh) >> 2 */
+            s16 d4 = (s16)(adder << 1);
+            int m = (blocks >> 1) + 1;
+            int sh = (lefts & 1) ? 2 : 0;
+            u16 v = (u16)(color2 - d4 + (u16)((m - 1) * d4));
+            for (int j = 0; j < k; j++) {
+                if (j && !((j + sh) & 3))
+                    v = (u16)(v - d4);
+                EMIT(v >> 8);
+            }
+        } else {
+            /* gouraud2 (:393-446): 2 pixel steps of adder; pixels
+             * x0 + 2b, + 1 have color2 + (blocks - 1 - b) adder */
+            u16 v = (u16)(color2 + (u16)((blocks - 1) * adder));
+            for (int b = 0; b < blocks; b++) {
+                EMIT(v >> 8);
+                EMIT(v >> 8);
+                v = (u16)(v - adder);
+            }
+        }
+    }
+    if (!(right & 1))
+        EMIT(color2 >> 8);
+}
+#undef EMIT
+
+#ifdef U2_DIAG
+#define PX(row, x, c) do { if ((unsigned)(x) < 320) (row)[x] = (c); } while (0)
+/* U2_DIAG: the first version, 1 pixel a write */
+HOTIN void row_grd_b(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc)
 {
     s16 ax = r, dx = l;
     u16 bx = lc, cx = rc;
@@ -667,13 +786,20 @@ HOTIN void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc)
     }
 }
 
+#undef PX
+#endif
+
 /* one polygon (record r), rows b0..b1-1 only */
 HOTIN void fill_poly(const u16 *r, int b0, int b1)
 {
     int n = r[0];
     int grd = r[2];
-    const s16 *X = (const s16 *)r + R_HEAD, *Y = X + n;
+    const s16 *X = (const s16 *)r + R_HEAD + 1 +
+                   (((s16)r[5] - 1) >> UNIT_SH) - ((s16)r[4] >> UNIT_SH);
+    const s16 *Y = X + n;
     const u16 *GR = (const u16 *)(Y + n);
+    const u16 *SX = (const u16 *)(Y + n) + (grd ? n : 0);
+    const s16 *SG = (const s16 *)SX + 2 * n;
     int omax = n - 1;
     int si = r[3], di = r[3];
     s16 cury = (s16)r[4];
@@ -699,10 +825,10 @@ HOTIN void fill_poly(const u16 *r, int b0, int b1)
             lhig = (s16)h;
             if (grd) {
                 lc = GR[si];
-                lca = (u16)(s16)((s16)(GR[b] - GR[si]) / (s16)h);
+                lca = (u16)SG[b];       /* edge b: b .. si */
             }
             lx = (s32)((u32)X[si] << 16 | 0x8000);
-            la = ((s32)((u32)X[b] << 16 | 0x8000) - lx) / (s32)h;
+            la = (s32)((u32)SX[2 * b] << 16 | SX[2 * b + 1]);
             si = b;
         }
         if (Y[di] == cury) {            /* right side reload */
@@ -721,10 +847,10 @@ HOTIN void fill_poly(const u16 *r, int b0, int b1)
             rhig = (s16)h;
             if (grd) {
                 rc = GR[di];
-                rca = (u16)(s16)((s16)(GR[b] - GR[di]) / (s16)h);
+                rca = (u16)SG[di];      /* edge di: di .. b */
             }
             rx = (s32)((u32)X[di] << 16 | 0x8000);
-            ra = ((s32)((u32)X[b] << 16 | 0x8000) - rx) / (s32)h;
+            ra = (s32)((u32)SX[2 * di] << 16 | SX[2 * di + 1]);
             di = b;
         }
         s16 cnt = lhig < rhig ? lhig : rhig;
@@ -759,6 +885,11 @@ HOTIN void fill_poly(const u16 *r, int b0, int b1)
             if (grd) {
                 lc += lca;
                 rc += rca;
+#ifdef U2_DIAG
+                if (job_var)
+                    row_grd_b(row, (s16)(lx >> 16), (s16)(rx >> 16), lc, rc);
+                else
+#endif
                 row_grd(row, (s16)(lx >> 16), (s16)(rx >> 16), lc, rc);
             } else {
                 s16 l = (s16)(lx >> 16), rr = (s16)(rx >> 16);
@@ -773,8 +904,9 @@ HOTIN void fill_poly(const u16 *r, int b0, int b1)
     }
 }
 
-/* unit u: rows 8u..8u+7: the background (U2A, the frame's first job),
- * then every polygon of the list in order */
+/* unit u: rows 4u..4u+3: the background (U2A, the frame's first job),
+ * then the polygons of both lists that reach the unit, in order (the
+ * master's list, then the slave's) */
 static HOT void fill_unit(u32 u)
 {
     int b0 = u * UNIT_ROWS, b1 = b0 + UNIT_ROWS;
@@ -784,73 +916,151 @@ static HOT void fill_unit(u32 u)
         for (int i = 0; i < UNIT_ROWS * 320 / 4; i++)
             d[i] = s[i];
     }
-    for (const u16 *r = job_l0; r < job_l1; r += REC_LEN(r))
-        if ((s16)r[5] > b0 && (s16)r[4] < b1)
+    for (int c = 0; c < 2; c++) {
+        const vctx *x = job_c[c];
+        if (!x)
+            continue;
+        const u16 *l0 = x->l0;
+        for (u32 o = x->head[u]; o != NOLINK; ) {
+            const u16 *r = l0 + o;
             fill_poly(r, b0, b1);
+            o = r[R_HEAD + u - ((s16)r[4] >> UNIT_SH)];
+        }
+    }
 }
 
-RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
+/* the screen clear of U2E (vid_clear255) by the VDP's fill, 256 words a
+ * time (sh/video.c video_fill), fed while the master draws objects */
+#define CLR_BLOCKS (IMG_W * IMG_H / 512)
+static u32 clr_b;
+static u8 clr_c;
+static inline void clr_feed(void)
 {
-    (void)kind; (void)a; (void)b;
-    u32 tag = SPLIT_SLAVE_TAG(seq);
-    cache_purge();                      /* the list as the master wrote it */
-    void (*f)(u32) = unit_p;
-    SPLIT(1, tag, UNITS, f(u), );
+    if (clr_b < CLR_BLOCKS && !(MARS_VDP_FBCTL & MARS_VDP_FEN)) {
+        MARS_VDP_FILLEN = 255;
+        MARS_VDP_FILADR = (u16)((IMG_BYTE >> 1) + clr_b * 256);
+        MARS_VDP_FILDAT = (u16)(clr_c << 8 | clr_c);
+        clr_b++;
+    }
+}
+static void clr_finish(void)
+{
+#ifdef PART_PROF
+    u16 t0 = frt_read();
+#endif
+    while (clr_b < CLR_BLOCKS)
+        clr_feed();
+    while (MARS_VDP_FBCTL & MARS_VDP_FEN) ;
+#ifdef PART_PROF
+    visu_prof_clr += (u16)(frt_read() - t0);
+#endif
 }
 
-/* the list so far, by both SH2s */
-static void flush(void)
+static void ctx_reset(vctx *x)
 {
-    if (lstp == lst0 && !job_bg)
-        return;
-    job_l0 = lst0;
-    job_l1 = lstp;
+    x->lp = x->l0;
+    x->ovf = 0;
+    for (int u = 0; u < UNITS; u++)
+        x->head[u] = x->tail[u] = x->oh[u] = NOLINK;
+    x->omin = UNITS;
+    x->omax = -1;
+}
+
+/* the drawn object's chains to the list's: after (master), or before
+ * (slave: it draws its objects last first) */
+static void object_end(vctx *x, int before)
+{
+    u16 *l0 = x->l0;
+    for (int u = x->omin; u <= x->omax; u++) {
+        u32 h = x->oh[u];
+        if (h == NOLINK)
+            continue;
+        u32 t = x->ot[u];
+        if (!before) {
+            if (x->head[u] == NOLINK)
+                x->head[u] = (u16)h;
+            else {
+                u16 *r = l0 + x->tail[u];
+                r[R_HEAD + u - ((s16)r[4] >> UNIT_SH)] = (u16)h;
+            }
+            x->tail[u] = (u16)t;
+        } else {
+            u16 *r = l0 + t;
+            r[R_HEAD + u - ((s16)r[4] >> UNIT_SH)] = x->head[u];
+            if (x->head[u] == NOLINK)
+                x->tail[u] = (u16)t;
+            x->head[u] = (u16)h;
+        }
+        x->oh[u] = NOLINK;
+    }
+    x->omin = UNITS;
+    x->omax = -1;
+}
+
+#ifdef U2_DIAG
+/* the lists' records, rows, area (shoelace, pixels), gouraud area */
+u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
+static void diag_list(const vctx *x)
+{
+    for (const u16 *r = x->l0; r < x->lp; ) {
+        int n = r[0], grd = r[2];
+        int nu = (((s16)r[5] - 1) >> UNIT_SH) - ((s16)r[4] >> UNIT_SH) + 1;
+        const s16 *X = (const s16 *)r + R_HEAD + nu, *Y = X + n;
+        s32 a2 = 0;
+        for (int i = 0; i < n; i++) {
+            int j = i + 1 == n ? 0 : i + 1;
+            a2 += (s32)X[i] * Y[j] - (s32)X[j] * Y[i];
+        }
+        if (a2 < 0) a2 = -a2;
+        visu_diag_recs++;
+        visu_diag_rows += (u32)((s16)r[5] - (s16)r[4]);
+        visu_diag_area += (u32)a2 / 2;
+        if (grd)
+            visu_diag_garea += (u32)a2 / 2;
+        r += R_HEAD + nu + n * (grd ? 3 : 2) + 2 * n + (grd ? n : 0);
+    }
+}
+#endif
+
+/* fill the lists of c0 (and c1) by both SH2s, then empty them */
+static void fill_lists(vctx *c0, vctx *c1)
+{
+#ifdef U2_DIAG
+    diag_list(c0);
+    if (c1)
+        diag_list(c1);
+#endif
+    if (ctx[0]->clr)
+        clr_finish();
+    ctx[0]->clr = 0;
+    job_c[0] = c0;
+    job_c[1] = c1;
+#ifdef PART_PROF
+    u16 t0 = frt_read();
+#endif
+    job_kind = 0;
     split_post(JOB_U2, 0, 0, UNITS);
     void (*f)(u32) = unit_p;
     u32 w = SPLIT(0, 0, UNITS, f(u), );
     SPLIT_REST(w, UNITS, f(u));
 #ifdef PART_PROF
     visu_prof_units += w < UNITS ? UNITS - SPLIT_NUM(SPLIT_CT(split_from)) : 0;
+    visu_prof_fill += (u16)(frt_read() - t0);
+    u32 words = (u32)(c0->lp - c0->l0) + (c1 ? (u32)(c1->lp - c1->l0) : 0);
+    if (words > visu_prof_words)
+        visu_prof_words = words;
 #endif
-    lstp = lst0;
+    ctx_reset(c0);
+    if (c1)
+        ctx_reset(c1);
     job_bg = 0;
 }
 
-void visu_frame_begin(const u8 *bg)
-{
-    lstp = lst0;
-    job_bg = bg;
-#ifdef PART_PROF
-    visu_prof_units = 0;
-    visu_prof_xf = 0;
-#endif
-}
-
-void visu_frame_end(void)
-{
-#ifdef PART_PROF
-    u16 t0 = frt_read();
-#endif
-    flush();
-#ifdef PART_PROF
-    visu_prof_fill += (u16)(frt_read() - t0);
-#endif
-}
-
-/* draw_polylist's fill call: the clipped polygon P into the list */
-static void list_add(const u16 *P)
+/* draw_polylist's fill call: the clipped polygon P into x's list */
+static void list_add(vctx *x, const u16 *P)
 {
     int n = P[P_SIDES];
     int grd = (P[P_FLAGS] & F_GOURAUD) != 0;
-    if (lstp + R_HEAD + 3 * n > lst_end) {
-#ifdef PART_PROF
-        u16 t0 = frt_read();
-#endif
-        flush();
-#ifdef PART_PROF
-        visu_prof_fill += (u16)(frt_read() - t0);
-#endif
-    }
     /* uppermost vertex (the first of the lowest Y), lowest Y (:162-179) */
     int bx = 0;
     s16 dx = (s16)P[P_Y(0)], bp = dx;
@@ -864,7 +1074,18 @@ static void list_add(const u16 *P)
     }
     if (dx == bp)
         return;                         /* height zero, nothing to do */
-    u16 *r = lstp;
+    int u0 = dx >> UNIT_SH, u1 = (bp - 1) >> UNIT_SH;
+    int nu = u1 - u0 + 1;
+    if (x->lp + R_HEAD + nu + 6 * n > x->lend) {
+        if (!x->seq) {
+            x->ovf = 1;                 /* the frame again by the master */
+            return;
+        }
+        object_end(x, 0);
+        fill_lists(x, 0);
+    }
+    u16 *r = x->lp;
+    u32 off = (u32)(r - x->l0);
     r[0] = (u16)n;
     r[1] = (u8)P[P_COLOR];
     r[2] = (u16)grd;
@@ -872,22 +1093,66 @@ static void list_add(const u16 *P)
     r[4] = (u16)dx;
     r[5] = (u16)bp;
     u16 *q = r + R_HEAD;
+    for (int u = u0; u <= u1; u++) {    /* this object's chains */
+        *q++ = NOLINK;
+        if (x->oh[u] == NOLINK)
+            x->oh[u] = (u16)off;
+        else {
+            u16 *t = x->l0 + x->ot[u];
+            t[R_HEAD + u - ((s16)t[4] >> UNIT_SH)] = (u16)off;
+        }
+        x->ot[u] = (u16)off;
+    }
+    if (u0 < x->omin) x->omin = u0;
+    if (u1 > x->omax) x->omax = u1;
     for (int i = 0; i < n; i++) q[i] = P[P_X(i)];
     q += n;
     for (int i = 0; i < n; i++) q[i] = P[P_Y(i)];
     q += n;
-    if (grd)
+    if (grd) {
         for (int i = 0; i < n; i++) q[i] = P[P_GR(i)];
-    lstp = r + REC_LEN(r);
+        q += n;
+    }
+    /* each edge k (vertices k, k + 1) from its upper end down, as
+     * poly_nrm / poly_grd compute it at a side's reload: x slope
+     * (x1 - x0) << 16 / h (idiv), colour add (GR1 - GR0) / h (16 bits);
+     * hi / lo words, then the colour adds */
+    u16 *sg = q + 2 * n;
+    for (int k = 0; k < n; k++) {
+        int j = k + 1 == n ? 0 : k + 1;
+        s16 yk = (s16)P[P_Y(k)], yj = (s16)P[P_Y(j)];
+        int up = k, lo = j;
+        if (yj < yk) { up = j; lo = k; }
+        s16 h = (s16)(yk > yj ? yk - yj : yj - yk);
+        s32 sl = 0;
+        s16 g = 0;
+        if (h) {
+            sl = (s32)(((u32)(s16)P[P_X(lo)] - (u32)(s16)P[P_X(up)]) << 16) / (s32)h;
+            if (grd)
+                g = (s16)((s16)(P[P_GR(lo)] - P[P_GR(up)]) / h);
+        }
+        q[2 * k] = (u16)((u32)sl >> 16);
+        q[2 * k + 1] = (u16)sl;
+        if (grd)
+            sg[k] = (u16)g;
+    }
+    x->lp = sg + (grd ? n : 0);
 }
 
-/* _draw_polylist (ADRAW.ASM:437-604), v / pv / n: vrot, pvv, nrot */
-static void draw_polylist(const u16 *l, const u8 *d, int f)
+/* _draw_polylist (ADRAW.ASM:437-604), v / pv / n: x's vrot, pvv, nrot */
+static void draw_polylist(vctx *x, const u16 *l, const u8 *d, int f)
 {
     if (!(f & 1))
         return;
+    const v_vlist *vrot = x->vrot;
+    const v_nlist *nrot = x->nrot;
+    const v_pvlist *pvv = x->pvv;
     u16 *p1 = POLY1;
     for (l += 2; *l; l++) {
+        if (x->clr)
+            clr_feed();
+        if (x->ovf)
+            return;
         const u8 *s = d + *l;
         u16 hdr = (u16)(s[0] | s[1] << 8);      /* byte sides, byte flags */
         u16 fl = (u16)((f | 0x0f00) & hdr);
@@ -924,23 +1189,119 @@ static void draw_polylist(const u16 *l, const u8 *d, int f)
             continue;                   /* entire polygon invisible */
         u16 *si = p1;
         if (dl) {
-            si = newclip(p1, POLY2, (u16)(dh << 8 | dl), fl);
+            si = newclip(x, p1, POLY2, (u16)(dh << 8 | dl), fl);
             if (!si[P_SIDES])
                 continue;
         }
-        list_add(si);
+        list_add(x, si);
     }
+}
+
+/* ---------------- the frame ----------------
+ *
+ * The objects (far to near) are shared by object between the SH2s
+ * (JOB_U2 kind 1, sh/split.h): the master takes them from the first up,
+ * the slave from the last down, so the master's list holds the first
+ * objects and the slave's the rest, each object's polygons in their
+ * order. Then both fill the units (kind 0) from the master's list, then
+ * the slave's: every unit gets the polygons in the original's order.
+ * Each SH2 has its own poly1 / poly2 and clipvisfl: the clipvisfl bits
+ * only run more clip passes, which here pass every vertex (all inside)
+ * and drop repeated points, which the fill does not see (an edge of
+ * height 0 is skipped). A list that gets full: the frame again by the
+ * master alone, filling whenever its list is full (as before). */
+
+static v_object *const *job_obj;
+static u32 job_nobj;
+
+static void geo_unit(vctx *x, u32 u, int before)
+{
+    drawobject(x, job_obj[u]);
+    object_end(x, before);
+}
+
+RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
+{
+    (void)kind; (void)a; (void)b;
+    u32 tag = SPLIT_SLAVE_TAG(seq);
+    cache_purge();                      /* what the master wrote */
+    if (job_kind) {
+        vctx *x = ctx[1];
+        SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), );
+    } else {
+        void (*f)(u32) = unit_p;
+        SPLIT(1, tag, UNITS, f(u), );
+    }
+}
+
+void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
+{
+    vctx *m = ctx[0], *s = ctx[1];
+    job_bg = bg;
+    clr_b = 0;
+    clr_c = c;
+    m->clr = clear;
+#ifdef PART_PROF
+    visu_prof_units = 0;
+    visu_prof_fill = 0;
+    visu_prof_clr = 0;
+    m->xf = s->xf = 0;
+    m->nobj = s->nobj = 0;
+    u16 t0 = frt_read();
+#endif
+    m->seq = s->seq = 0;
+    job_obj = obj;
+    job_nobj = n;
+    job_kind = 1;
+    split_post(JOB_U2, 1, 0, n);
+    u32 w = SPLIT(0, 0, n, if (!m->ovf) geo_unit(m, u, 0), );
+    SPLIT_REST(w, n, if (!m->ovf) geo_unit(m, u, 0));
+    cache_purge();                      /* the slave's list */
+#ifdef PART_PROF
+    visu_prof_geo = (u16)(frt_read() - t0);
+    visu_prof_sobj = s->nobj;
+    visu_prof_xf = m->xf;
+#endif
+    if (m->ovf || s->ovf) {
+#ifdef PART_PROF
+        visu_prof_redo++;
+#endif
+        ctx_reset(m);
+        ctx_reset(s);
+        m->seq = 1;
+        for (u32 i = 0; i < n; i++)
+            geo_unit(m, i, 0);
+        fill_lists(m, 0);
+        return;
+    }
+    fill_lists(m, s);
 }
 
 /* ---------------- init ---------------- */
 
-void visu_init(void *work, u32 bytes)
+/* one SH2's state and buffers at p (4-byte aligned), its list up to e */
+static vctx *ctx_init(u8 *p, u8 *e)
 {
-    vrot = (v_vlist *)work;
-    nrot = (v_nlist *)(vrot + VISU_MAXV);
-    pvv = (v_pvlist *)(nrot + VISU_MAXN);
-    polys = (u16 *)(pvv + VISU_MAXV);
-    u16 *a = polys + POLYS_N;
+    vctx *x = (vctx *)p;
+    p += (sizeof(vctx) + 3) & ~3u;
+    x->vrot = (v_vlist *)p;
+    x->nrot = (v_nlist *)(x->vrot + VISU_MAXV);
+    x->pvv = (v_pvlist *)(x->nrot + VISU_MAXN);
+    x->polys = (u16 *)(x->pvv + VISU_MAXV);
+    /* static state as a new EXE has it */
+    for (u32 i = 0; i < POLYS_N; i++)
+        x->polys[i] = 0;
+    x->clipvisfl = 0;
+    x->clr = 0;
+    x->l0 = x->polys + POLYS_N;
+    x->lend = (u16 *)e;
+    ctx_reset(x);
+    return x;
+}
+
+void visu_init(void *work, u32 bytes, void *work2, u32 bytes2)
+{
+    u16 *a = (u16 *)work;
     avistan = (const u16 *)demo_data(DATA_VISUTAN, 0);
     const u16 *fd = (const u16 *)demo_data(DATA_VISUDIV, 0);
     for (int i = 0; i < 512; i++)
@@ -948,6 +1309,7 @@ void visu_init(void *work, u32 bytes)
     afd = a;
     u32 *code = (u32 *)(a + 512);
     unit_p = fill_unit;
+    u8 *rest = (u8 *)code;
 #if defined(__sh__) || defined(__SH2__)
     {
         u32 n = (u32)(_u2_hot_end - _u2_hot_start);
@@ -955,14 +1317,19 @@ void visu_init(void *work, u32 bytes)
         for (u32 i = 0; i < (n + 3) / 4; i++)
             code[i] = src[i];
         unit_p = (void (*)(u32))((u8 *)code + ((u8 *)fill_unit - _u2_hot_start));
-        lst0 = (u16 *)(code + (n + 3) / 4);
+        rest = (u8 *)(code + (n + 3) / 4);
         cache_purge();
     }
-#else
-    lst0 = (u16 *)code;
 #endif
-    lst_end = (u16 *)((u8 *)work + bytes);
-    lstp = lst0;
+    u8 *end = (u8 *)work + bytes;
+    if (work2) {                        /* the slave's in its own area */
+        ctx[0] = ctx_init(rest, end);
+        ctx[1] = ctx_init((u8 *)work2, (u8 *)work2 + bytes2);
+    } else {                            /* the rest in halves */
+        u8 *mid = rest + (((u32)(end - rest) / 2) & ~3u);
+        ctx[0] = ctx_init(rest, mid);
+        ctx[1] = ctx_init(mid, end);
+    }
     /* AVIDM1.ASM m1o_init / m11_init (:71-96, :44-69) */
     projclipz[0] = 256;
     projclipz[1] = 1000000000;
@@ -975,9 +1342,5 @@ void visu_init(void *work, u32 bytes)
     projaddx = 160;
     projaddy = 100;
     projaspect = 225;
-    /* static state as a new EXE has it */
-    for (u32 i = 0; i < POLYS_N; i++)
-        polys[i] = 0;
-    clipvisfl = 0;
     job_bg = 0;
 }

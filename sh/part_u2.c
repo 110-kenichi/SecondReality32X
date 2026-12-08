@@ -71,7 +71,8 @@ typedef struct {
 } s_co;
 
 typedef struct {
-    u8 bg[64000];                       /* U2A: U2ABG.UH's picture */
+    u8 bg[64000];                       /* U2A: U2ABG.UH's picture; U2E:
+                                           the slave's part of visu */
     u8 fpal[768];                       /* U2E.C fpal */
     v_object camobject;
     v_rmatrix cam;
@@ -79,6 +80,7 @@ typedef struct {
     v_rmatrix rm[MAXOBJ][2];
     s_co co[MAXOBJ];
     int order[MAXOBJ];
+    v_object *dobj[MAXOBJ];             /* order's objects for visu_frame */
     u32 visu[];                         /* visu_init: the rest */
 } u2_work;
 
@@ -261,24 +263,9 @@ static void copper2(void)
         avgrepeat++;
 }
 
-#ifdef PART_PROF
-static u16 prof_c;
-#endif
-
 /* U2A.C:284-324 / U2E.C:393-432 */
 static void draw_frame(void)
 {
-#ifdef PART_PROF
-    u16 c0 = frt_read();
-#endif
-    if (u2e) {
-        video_fill(255);                /* vid_clear255 */
-        visu_frame_begin(0);
-    } else
-        visu_frame_begin(W->bg);        /* vid_clearbg(bg): in the units */
-#ifdef PART_PROF
-    prof_c = (u16)(frt_read() - c0);
-#endif
     visu_cameraangle((u16)fov);
     ordernum = 0;
     for (int a = 1; a < conum; a++)
@@ -318,8 +305,11 @@ static void draw_frame(void)
         W->order[b + 1] = c;
     }
     for (int a = 0; a < ordernum; a++)
-        visu_drawobject(W->co[W->order[a]].o);
-    visu_frame_end();
+        W->dobj[a] = W->co[W->order[a]].o;
+    if (u2e)                            /* vid_clear255 */
+        visu_frame(0, 1, 255, W->dobj, (u32)ordernum);
+    else                                /* vid_clearbg(bg): in the units */
+        visu_frame(W->bg, 0, 0, W->dobj, (u32)ordernum);
 }
 
 static void present(void)
@@ -329,21 +319,69 @@ static void present(void)
 }
 
 #ifdef PART_PROF
-extern u32 visu_prof_fill, visu_prof_units, visu_prof_xf;
+extern u32 visu_prof_fill, visu_prof_units, visu_prof_xf, visu_prof_clr,
+           visu_prof_geo, visu_prof_sobj, visu_prof_words, visu_prof_redo;
 static u16 prof_r, prof_x;
+static u32 prof_xg, prof_xp, prof_xc, prof_xf;  /* of the X frame */
+#ifdef U2_DIAG
+extern u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
+static u32 prof_xd[4];
+#endif
+/* (lines of 20 characters at most: the text is cut at x 320)
+ * 1: R this frame, X the most, F currframe; 2: C waiting for the clear,
+ * G drawing the objects (both SH2s), P filling (both); 3: U the slave's
+ * units (of 50), O the slave's objects / all, L most list words; 4: T
+ * rotating / projecting (master), K frames drawn again; 5, 6: the X
+ * frame's G P, C and its currframe */
+static void prof_line(int i, const char *a, u32 va, int na, const char *b,
+                      u32 vb, int nb, const char *c, u32 vc, int nc)
+{
+    char buf[24], *q = buf;
+    q = text_str(q, a); q = text_udec(q, va, na);
+    if (b) { q = text_str(q, b); q = text_udec(q, vb, nb); }
+    if (c) { q = text_str(q, c); q = text_udec(q, vc, nc); }
+    text_draw(4, 2 + i * TEXT_CH, buf);
+}
+
 static void prof_show(void)
 {
-    char buf[40], *q = buf;
-    q = text_str(q, "R"); q = text_udec(q, prof_r, 5);
-    q = text_str(q, " X"); q = text_udec(q, prof_x, 5);
-    q = text_str(q, " F"); q = text_udec(q, (u32)currframe, 5);
-    text_draw(4, 2, buf);
-    q = buf;
-    q = text_str(q, "C"); q = text_udec(q, prof_c, 5);
-    q = text_str(q, " P"); q = text_udec(q, visu_prof_fill, 5);
-    q = text_str(q, " U"); q = text_udec(q, visu_prof_units, 2);
-    q = text_str(q, " T"); q = text_udec(q, visu_prof_xf, 5);
-    text_draw(4, 2 + TEXT_CH, buf);
+    if (prof_r > prof_x) {
+        prof_x = prof_r;
+        prof_xg = visu_prof_geo;
+        prof_xp = visu_prof_fill;
+        prof_xc = visu_prof_clr;
+        prof_xf = (u32)currframe;
+#ifdef U2_DIAG
+        prof_xd[0] = visu_diag_recs;
+        prof_xd[1] = visu_diag_rows;
+        prof_xd[2] = visu_diag_area;
+        prof_xd[3] = visu_diag_garea;
+#endif
+    }
+    prof_line(0, "R", prof_r, 5, " X", prof_x, 5, " F", (u32)currframe, 5);
+    prof_line(1, "C", visu_prof_clr, 5, " G", visu_prof_geo, 5, " P", visu_prof_fill, 5);
+    prof_line(2, "U", visu_prof_units, 2, " O", visu_prof_sobj, 2, "/", (u32)ordernum, 2);
+    prof_line(3, "T", visu_prof_xf, 5, " K", visu_prof_redo, 3, " L", visu_prof_words, 5);
+    prof_line(4, "G", prof_xg, 5, " P", prof_xp, 5, 0, 0, 0);
+    prof_line(5, "C", prof_xc, 5, " F", prof_xf, 5, 0, 0, 0);
+#ifdef U2_DIAG
+    /* 7: average P of the frames filled with the new row_grd (A) and
+     * with the first version (B), frames by turns; 8: frames */
+    {
+        extern u32 job_var;
+        static u32 sum[2], num[2];
+        sum[job_var] += visu_prof_fill;
+        num[job_var]++;
+        prof_line(6, "A", num[0] ? sum[0] / num[0] : 0, 5,
+                  " B", num[1] ? sum[1] / num[1] : 0, 5, 0, 0, 0);
+        prof_line(7, "N", num[0] + num[1], 5, 0, 0, 0, 0, 0, 0);
+        /* 9, 10: the X frame's records, rows; area, gouraud area (/ 10) */
+        prof_line(8, "Q", prof_xd[0], 5, " W", prof_xd[1], 5, 0, 0, 0);
+        prof_line(9, "S", prof_xd[2] / 10, 5, " H", prof_xd[3] / 10, 5, 0, 0, 0);
+        visu_diag_recs = visu_diag_rows = visu_diag_area = visu_diag_garea = 0;
+        job_var ^= 1;
+    }
+#endif
 }
 #endif
 
@@ -355,13 +393,11 @@ static int loop_round(void)
     if (!u2e || !firstframe) {
 #ifdef PART_PROF
         u16 p0 = frt_read();
-        visu_prof_fill = 0;
 #endif
         draw_frame();
         drew = 1;
 #ifdef PART_PROF
         prof_r = (u16)(frt_read() - p0);
-        if (prof_r > prof_x) prof_x = prof_r;
         prof_show();
 #endif
     } else {
@@ -418,7 +454,10 @@ static void common_init(int e)
 {
     u2e = e;
     blob = demo_data(e ? DATA_U2E : DATA_U2A, 0);
-    visu_init(W->visu, VISU_BYTES);
+    if (e)                              /* U2E: bg is not used */
+        visu_init(W->visu, VISU_BYTES, W->bg, sizeof W->bg);
+    else
+        visu_init(W->visu, VISU_BYTES, 0, 0);
     visu_fb = IMG_LINE(0);
     scene_load();
     resetscene();
