@@ -25,6 +25,7 @@
 #include "video.h"
 #ifdef PART_PROF
 #include "frt.h"
+#include "vbl.h"
 u32 visu_prof_fill;             /* FRT counts filling (both SH2s) */
 u32 visu_prof_units;            /* units the slave did */
 u32 visu_prof_xf;               /* FRT counts rotating / projecting (master) */
@@ -136,7 +137,7 @@ static void drawobject(vctx *x, v_object *o)
     if (!(o->flags & F_VISIBLE))
         return;
 #ifdef PART_PROF
-    u16 t0 = frt_read();
+    u32 t0 = frt_read();
     x->nobj++;
 #endif
     v_vlist *vrot = x->vrot;
@@ -147,7 +148,7 @@ static void drawobject(vctx *x, v_object *o)
         calc_nrotate(o->nnum1, x->nrot, o->n0, o->r);
     u16 vf = calc_project(o->vnum, x->pvv, vrot);
 #ifdef PART_PROF
-    x->xf += (u16)(frt_read() - t0);
+    x->xf += (u16)(frt_read() - t0);   /* one object: < 91 ms */
 #endif
     if (vf)
         return;                         /* object was completely out of screen */
@@ -946,13 +947,13 @@ static inline void clr_feed(void)
 static void clr_finish(void)
 {
 #ifdef PART_PROF
-    u16 t0 = frt_read();
+    u32 t0 = vbl_ticks32(0);
 #endif
     while (clr_b < CLR_BLOCKS)
         clr_feed();
     while (MARS_VDP_FBCTL & MARS_VDP_FEN) ;
 #ifdef PART_PROF
-    visu_prof_clr += (u16)(frt_read() - t0);
+    visu_prof_clr += vbl_ticks32(0) - t0;
 #endif
 }
 
@@ -1036,7 +1037,7 @@ static void fill_lists(vctx *c0, vctx *c1)
     job_c[0] = c0;
     job_c[1] = c1;
 #ifdef PART_PROF
-    u16 t0 = frt_read();
+    u32 t0 = vbl_ticks32(0);
 #endif
     job_kind = 0;
     split_post(JOB_U2, 0, 0, UNITS);
@@ -1045,7 +1046,7 @@ static void fill_lists(vctx *c0, vctx *c1)
     SPLIT_REST(w, UNITS, f(u));
 #ifdef PART_PROF
     visu_prof_units += w < UNITS ? UNITS - SPLIT_NUM(SPLIT_CT(split_from)) : 0;
-    visu_prof_fill += (u16)(frt_read() - t0);
+    visu_prof_fill += vbl_ticks32(0) - t0;
     u32 words = (u32)(c0->lp - c0->l0) + (c1 ? (u32)(c1->lp - c1->l0) : 0);
     if (words > visu_prof_words)
         visu_prof_words = words;
@@ -1247,7 +1248,7 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     visu_prof_clr = 0;
     m->xf = s->xf = 0;
     m->nobj = s->nobj = 0;
-    u16 t0 = frt_read();
+    u32 t0 = vbl_ticks32(0);
 #endif
     m->seq = s->seq = 0;
     job_obj = obj;
@@ -1258,7 +1259,7 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     SPLIT_REST(w, n, if (!m->ovf) geo_unit(m, u, 0));
     cache_purge();                      /* the slave's list */
 #ifdef PART_PROF
-    visu_prof_geo = (u16)(frt_read() - t0);
+    visu_prof_geo = vbl_ticks32(0) - t0;
     visu_prof_sobj = s->nobj;
     visu_prof_xf = m->xf;
 #endif

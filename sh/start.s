@@ -423,7 +423,8 @@ main_v_irq:
 		nop
 
 		! count VBlanks and time them with the FRT (sh/vbl.h g_vbl:
-		! +0 count, +4 FRT ticks since the previous VBlank, +8 last FRC)
+		! +0 count, +4 FRT ticks since the previous VBlank, +8 last FRC,
+		! +12 the sum of +4: 32-bit ticks, sh/vbl.h vbl_ticks32)
 		mov.l   r2,@-r15
 		mov.l   r3,@-r15
 		mov.l   mvi_frc,r2
@@ -439,6 +440,9 @@ main_v_irq:
 		sub     r0,r3
 		extu.w  r3,r3           /* 16-bit difference */
 		mov.l   r3,@(4,r1)
+		mov.l   @(12,r1),r0
+		add     r3,r0
+		mov.l   r0,@(12,r1)
 		mov.l   @r1,r0
 		add     #1,r0
 		mov.l   r0,@r1

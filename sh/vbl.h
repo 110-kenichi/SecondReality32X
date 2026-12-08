@@ -19,9 +19,28 @@ typedef struct {
     u32 count;    /* VBlanks since the interrupt was enabled */
     u32 period;   /* FRT ticks between the last two VBlanks */
     u32 last;     /* FRC at the last VBlank */
+    u32 total;    /* sum of period: FRT ticks to the last VBlank, 32 bits */
 } vbl_state;
 
 extern volatile vbl_state g_vbl;
+
+/* master: FRT ticks as 32 bits (no 16-bit wrap after 91 ms): the ticks
+ * to the last VBlank + the FRC since it; *vb: the VBlank count. With
+ * interrupts masked, so the three and the FRC belong together (a VBlank
+ * pending meanwhile: the FRC difference still counts from that last). */
+static inline u32 vbl_ticks32(u32 *vb)
+{
+    u32 sr;
+    __asm__ volatile ("stc sr,%0" : "=r"(sr) : : "memory");
+    __asm__ volatile ("ldc %0,sr" : : "r"(sr | 0xF0) : "memory");
+    u32 c = g_vbl.count, t = g_vbl.total, l = g_vbl.last;
+    u8 h = SH2_FRT_FRCH;
+    u8 lo = SH2_FRT_FRCL;
+    __asm__ volatile ("ldc %0,sr" : : "r"(sr) : "memory");
+    if (vb)
+        *vb = c;
+    return t + (u16)(((h << 8) | lo) - l);
+}
 
 /* MARS_INTMASK_LO / MARS_INT_V: sh/hw.h */
 

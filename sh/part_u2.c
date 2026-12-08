@@ -55,6 +55,7 @@
 #include "work.h"
 #include "visu.h"
 #include "frt.h"
+#include "vbl.h"
 #include "text.h"
 
 #define DATA_U2A    51          /* tools/make_data.py visu_scene */
@@ -321,18 +322,20 @@ static void present(void)
 #ifdef PART_PROF
 extern u32 visu_prof_fill, visu_prof_units, visu_prof_xf, visu_prof_clr,
            visu_prof_geo, visu_prof_sobj, visu_prof_words, visu_prof_redo;
-static u16 prof_r, prof_x;
+/* FRT ticks as 32 bits (sh/vbl.h vbl_ticks32, about 12000 a VBlank) and
+ * VBlanks: this frame (R, RV) and the most (X, XV) */
+static u32 prof_r, prof_rv, prof_x, prof_xv;
 static u32 prof_xg, prof_xp, prof_xc, prof_xf;  /* of the X frame */
 #ifdef U2_DIAG
 extern u32 visu_diag_recs, visu_diag_rows, visu_diag_area, visu_diag_garea;
 static u32 prof_xd[4];
 #endif
 /* (lines of 20 characters at most: the text is cut at x 320)
- * 1: R this frame, X the most, F currframe; 2: C waiting for the clear,
- * G drawing the objects (both SH2s), P filling (both); 3: U the slave's
- * units (of 50), O the slave's objects / all, L most list words; 4: T
- * rotating / projecting (master), K frames drawn again; 5, 6: the X
- * frame's G P, C and its currframe */
+ * 1: R this frame, V its VBlanks, F currframe; 2: X the most, V, F its
+ * currframe; 3: G drawing the objects (both SH2s), P filling (both);
+ * 4: C waiting for the clear, U the slave's units (of 50), O the
+ * slave's objects / all; 5: T rotating / projecting (master), K frames
+ * drawn again, L most list words; 6, 7: the X frame's G P, C */
 static void prof_line(int i, const char *a, u32 va, int na, const char *b,
                       u32 vb, int nb, const char *c, u32 vc, int nc)
 {
@@ -347,6 +350,7 @@ static void prof_show(void)
 {
     if (prof_r > prof_x) {
         prof_x = prof_r;
+        prof_xv = prof_rv;
         prof_xg = visu_prof_geo;
         prof_xp = visu_prof_fill;
         prof_xc = visu_prof_clr;
@@ -358,26 +362,27 @@ static void prof_show(void)
         prof_xd[3] = visu_diag_garea;
 #endif
     }
-    prof_line(0, "R", prof_r, 5, " X", prof_x, 5, " F", (u32)currframe, 5);
-    prof_line(1, "C", visu_prof_clr, 5, " G", visu_prof_geo, 5, " P", visu_prof_fill, 5);
-    prof_line(2, "U", visu_prof_units, 2, " O", visu_prof_sobj, 2, "/", (u32)ordernum, 2);
-    prof_line(3, "T", visu_prof_xf, 5, " K", visu_prof_redo, 3, " L", visu_prof_words, 5);
-    prof_line(4, "G", prof_xg, 5, " P", prof_xp, 5, 0, 0, 0);
-    prof_line(5, "C", prof_xc, 5, " F", prof_xf, 5, 0, 0, 0);
+    prof_line(0, "R", prof_r, 7, " V", prof_rv, 2, " F", (u32)currframe, 5);
+    prof_line(1, "X", prof_x, 7, " V", prof_xv, 2, " F", prof_xf, 5);
+    prof_line(2, "G", visu_prof_geo, 7, " P", visu_prof_fill, 7, 0, 0, 0);
+    prof_line(3, "C", visu_prof_clr, 6, " U", visu_prof_units, 2, " O", visu_prof_sobj, 2);
+    prof_line(4, "T", visu_prof_xf, 6, " K", visu_prof_redo, 3, " L", visu_prof_words, 5);
+    prof_line(5, "G", prof_xg, 7, " P", prof_xp, 7, 0, 0, 0);
+    prof_line(6, "C", prof_xc, 7, 0, 0, 0, 0, 0, 0);
 #ifdef U2_DIAG
-    /* 7: average P of the frames filled with the new row_grd (A) and
-     * with the first version (B), frames by turns; 8: frames */
+    /* 8: average P of the frames filled with the new row_grd (A) and
+     * with the first version (B), frames by turns; 9: frames; 10, 11:
+     * the X frame's records, rows; area, gouraud area (/ 10) */
     {
         extern u32 job_var;
         static u32 sum[2], num[2];
         sum[job_var] += visu_prof_fill;
         num[job_var]++;
-        prof_line(6, "A", num[0] ? sum[0] / num[0] : 0, 5,
-                  " B", num[1] ? sum[1] / num[1] : 0, 5, 0, 0, 0);
-        prof_line(7, "N", num[0] + num[1], 5, 0, 0, 0, 0, 0, 0);
-        /* 9, 10: the X frame's records, rows; area, gouraud area (/ 10) */
-        prof_line(8, "Q", prof_xd[0], 5, " W", prof_xd[1], 5, 0, 0, 0);
-        prof_line(9, "S", prof_xd[2] / 10, 5, " H", prof_xd[3] / 10, 5, 0, 0, 0);
+        prof_line(7, "A", num[0] ? sum[0] / num[0] : 0, 6,
+                  " B", num[1] ? sum[1] / num[1] : 0, 6, 0, 0, 0);
+        prof_line(8, "N", num[0] + num[1], 5, 0, 0, 0, 0, 0, 0);
+        prof_line(9, "Q", prof_xd[0], 5, " W", prof_xd[1], 5, 0, 0, 0);
+        prof_line(10, "S", prof_xd[2] / 10, 5, " H", prof_xd[3] / 10, 5, 0, 0, 0);
         visu_diag_recs = visu_diag_rows = visu_diag_area = visu_diag_garea = 0;
         job_var ^= 1;
     }
@@ -392,12 +397,14 @@ static int loop_round(void)
     int drew = 0;
     if (!u2e || !firstframe) {
 #ifdef PART_PROF
-        u16 p0 = frt_read();
+        u32 v0, p0 = vbl_ticks32(&v0);
 #endif
         draw_frame();
         drew = 1;
 #ifdef PART_PROF
-        prof_r = (u16)(frt_read() - p0);
+        u32 v1;
+        prof_r = vbl_ticks32(&v1) - p0;
+        prof_rv = v1 - v0;
         prof_show();
 #endif
     } else {
