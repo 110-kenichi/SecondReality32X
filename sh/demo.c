@@ -99,13 +99,20 @@ int demo_sync(void)
 }
 
 /* "reached or passed" (AGENTS.md), as the A1200 port's dis_mus_reached:
- * once a value <= lo has been seen, any later value > lo counts, also
- * after the window; a value in (lo, 0) counts at once */
+ * once a value in (-32, lo] has been seen, any later value > lo counts,
+ * also after the window; a value in (lo, 0) counts at once.
+ * -32 does not arm: dis_musplus gives it before the music plays (zplus 0)
+ * and everywhere outside the rows before a 0xFE, so it does not mean the
+ * window is near (2026-12-08, ares: MINVBALL started alone at order 77
+ * saw -32 before the music, then 0 at 77:00 after the 0xFE at 76, and
+ * ended at its frame 40). The rows -31..lo before the window are at
+ * least 10 (lo >= -21), too many to miss. */
 int demo_musplus_reached(int *armed, int lo)
 {
     int a = demo_musplus();
     if (a <= lo) {
-        *armed = 1;
+        if (a > -32)
+            *armed = 1;
         return 0;
     }
     if (a < 0)
