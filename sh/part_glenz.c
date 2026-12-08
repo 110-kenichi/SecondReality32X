@@ -131,11 +131,7 @@ typedef struct {
                                  * wipes end (790) and then while it has
                                  * stale pixels */
     s16 scnt[50];               /* stale pixels in the row */
-#ifdef GLENZ_CMP
-    u32 rowbuf[2][80];          /* p3cmp: per CPU, the row put together
-                                 * byte by byte (as e68ee96) */
-    u8 wmode;                   /* p3cmp: 0 rowbuf, 1 words (this frame) */
-#endif
+    u32 rowbuf[2][80];          /* per CPU: one row put together */
 } gz_work;
 typedef char gz_work_fits[sizeof(gz_work) <= PART_WORK_BYTES ? 1 : -1];
 #define W ((gz_work *)part_work)
@@ -648,11 +644,6 @@ static void add_faces(void)
  * take units of 8 rows (sh/split.h). The PC model of the original
  * (16-bit ints, the ASM register by register) matches the shown buffer
  * in every frame, also with the units in a random order. */
-/* a word put together pixel by pixel (big-endian: first pixel in the
- * top byte); the PC model of the original (little-endian) swaps it */
-#ifndef GZ_WORD
-#define GZ_WORD(w) (w)
-#endif
 #define GZ_UR      8            /* rows a unit */
 #define GZ_UNITS   (200 / GZ_UR)
 #define GZ_ACT     48           /* active edges (34 at most, see the top) */
@@ -677,7 +668,7 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
         ax[na] = (s32)((u32)e->x + (u32)e->dx * (u32)(y0 - e->y1));
         ai[na++] = (u8)i;
     }
-    (void)cpu;
+    u8 *rb = (u8 *)W->rowbuf[cpu];
     for (int yrow = y0; yrow < y0 + GZ_UR; yrow++) {
         for (int b = W->nep[yrow]; b && na < GZ_ACT; b = W->ne[b].next) {
             ax[na] = W->ne[b].x;
@@ -725,93 +716,42 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
         }
         if (b < a)
             continue;
-        /* 4 pixels a word, put together in a register and written to
-         * the back buffer (2026-12-08 hardware p3prof: J 19043 with the
-         * row put together byte by byte in SDRAM first) */
+        /* put together in a row buffer, then copied by words (2026-12-08
+         * hardware p3cmp, 2 objects: J 18127 / max 19064 this way, 19827 /
+         * 20730 with 4 pixels a word put together in a register and
+         * written to the back buffer; user decision: this way) */
         const u8 *s = W->bg[yrow];
-        const u32 *sw = (const u32 *)s;
         volatile u32 *d = (volatile u32 *)IMG_LINE(yrow);
-#ifdef GLENZ_CMP
-        if (!W->wmode) {        /* e68ee96: rowbuf in SDRAM, then a copy */
-            u8 *rb = (u8 *)W->rowbuf[cpu];
-            int a4 = a & ~3, b4 = b | 3, x = a4, kk = 0;
-            u8 cc = 0;
-            while (kk < n && ex[kk] <= x)
+        int a4 = a & ~3, b4 = b | 3, x = a4, kk = 0;
+        u8 cc = 0;
+        while (kk < n && ex[kk] <= x)
+            cc ^= ec[kk++];
+        while (x <= b4) {
+            int nx = kk < n && ex[kk] <= b4 ? ex[kk] : b4 + 1;
+            if (lc)
+                for (; x < nx; x++) {
+                    u8 m = (u8)(1 << (x & 7));
+                    if (lc[x] == cc && (st[x >> 3] & m)) {
+                        rb[x] = 0;
+                        continue;
+                    }
+                    if (st[x >> 3] & m) {
+                        st[x >> 3] &= (u8)~m;
+                        W->scnt[yrow - 150]--;
+                    }
+                    lc[x] = cc;
+                    rb[x] = s ? cc | s[x] : cc;
+                }
+            else if (s)
+                for (; x < nx; x++) rb[x] = cc | s[x];
+            else
+                for (; x < nx; x++) rb[x] = cc;
+            while (kk < n && ex[kk] == nx)
                 cc ^= ec[kk++];
-            while (x <= b4) {
-                int nx = kk < n && ex[kk] <= b4 ? ex[kk] : b4 + 1;
-                if (lc)
-                    for (; x < nx; x++) {
-                        u8 m = (u8)(1 << (x & 7));
-                        if (lc[x] == cc && (st[x >> 3] & m)) {
-                            rb[x] = 0;
-                            continue;
-                        }
-                        if (st[x >> 3] & m) {
-                            st[x >> 3] &= (u8)~m;
-                            W->scnt[yrow - 150]--;
-                        }
-                        lc[x] = cc;
-                        rb[x] = s ? cc | s[x] : cc;
-                    }
-                else if (s)
-                    for (; x < nx; x++) rb[x] = cc | s[x];
-                else
-                    for (; x < nx; x++) rb[x] = cc;
-                while (kk < n && ex[kk] == nx)
-                    cc ^= ec[kk++];
-            }
-            const u32 *rw = (const u32 *)rb;
-            for (int i = a4 >> 2; i <= b4 >> 2; i++)
-                d[i] = rw[i];
-            continue;
         }
-#endif
-        u32 col = 0;
-        int k = 0;
-        while (k < n && ex[k] <= (a & ~3))
-            col ^= ec[k++];
-        for (int i = a >> 2; i <= b >> 2; i++) {
-            int x0 = i << 2;
-            u32 w;
-            if (lc && ((st[x0 >> 3] >> (x0 & 7)) & 0xF)) {
-                /* stale pixels in the word: pixel by pixel */
-                w = 0;
-                int t = yrow - 150;
-                for (int x = x0; x < x0 + 4; x++) {
-                    while (k < n && ex[k] <= x)
-                        col ^= ec[k++];
-                    u8 m = (u8)(1 << (x & 7)), v;
-                    if (lc[x] == (u8)col && (st[x >> 3] & m)) {
-                        v = 0;                  /* unchanged since the wipe */
-                    } else {
-                        if (st[x >> 3] & m) {
-                            st[x >> 3] &= (u8)~m;
-                            W->scnt[t]--;
-                        }
-                        lc[x] = (u8)col;
-                        v = (u8)(s ? col | s[x] : col);
-                    }
-                    w = w << 8 | v;
-                }
-                d[i] = GZ_WORD(w);
-                continue;
-            }
-            if (k >= n || ex[k] > x0 + 3) {
-                w = col * 0x01010101u;          /* no change in the word */
-            } else {
-                w = 0;
-                for (int x = x0; x < x0 + 4; x++) {
-                    while (k < n && ex[k] <= x)
-                        col ^= ec[k++];
-                    w = w << 8 | col;
-                }
-                w = GZ_WORD(w);
-            }
-            if (lc)                             /* the colours, a word */
-                ((u32 *)lc)[i] = w;
-            d[i] = s ? w | sw[i] : w;
-        }
+        const u32 *rw = (const u32 *)rb;
+        for (int i = a4 >> 2; i <= b4 >> 2; i++)
+            d[i] = rw[i];
     }
 }
 
@@ -849,10 +789,6 @@ static void render(void)        /* MAIN.C:586-638 */
 #ifdef PART_PROF
     u16 q0 = frt_read();
     prof_t[0] = (u16)(q0 - q00);
-#endif
-#ifdef GLENZ_CMP
-    W->wmode ^= 1;      /* every other frame (the slave reads it after
-                         * its cache_purge) */
 #endif
     split_post(JOB_GLENZ, 0, 0, GZ_UNITS);
     u32 w = SPLIT(0, 0, GZ_UNITS, gz_unit(u, 0), );
@@ -1022,27 +958,6 @@ int glenz_frame(u32 steps70)
             q = text_str(q, " J"); q = text_udec(q, prof_t[1], 5);
             q = text_str(q, " U"); q = text_udec(q, prof_u, 2);
             text_draw(4, 2 + TEXT_CH, buf);
-#ifdef GLENZ_CMP
-            /* 3: per way, J over its last 32 frames: B rowbuf (e68ee96)
-             * average / maximum, W words (direct) average / maximum */
-            static u32 jsum[2], jn[2];
-            static u16 jmx[2], javg[2], jmax[2];
-            u32 m = W->wmode;
-            jsum[m] += prof_t[1];
-            if (prof_t[1] > jmx[m]) jmx[m] = prof_t[1];
-            if (++jn[m] == 32) {
-                javg[m] = (u16)(jsum[m] / 32);
-                jmax[m] = jmx[m];
-                jsum[m] = jn[m] = 0;
-                jmx[m] = 0;
-            }
-            q = buf;
-            q = text_str(q, "B"); q = text_udec(q, javg[0], 5);
-            q = text_str(q, " "); q = text_udec(q, jmax[0], 5);
-            q = text_str(q, " W"); q = text_udec(q, javg[1], 5);
-            q = text_str(q, " "); q = text_udec(q, jmax[1], 5);
-            text_draw(4, 2 + 2 * TEXT_CH, buf);
-#endif
 #endif
         }
         present();
