@@ -78,6 +78,9 @@ make B=build/p18flash DEFS="-DSTART_PART=18 -DPART_PROF -DU2_FLASH" -j8  # U2E �
   以前の PrintWindow は ares に描き直させるので、画面が一瞬暗くなり (ユーザー確認)、
   ときどき真っ黒な画像になった (2026-12-06)。`-PrintWindow` で以前の方法も使える。
 - 実機: ユーザーが `build/<名前>/sr32x.32x` をフラッシュカートで動かす。
+- 配布 (GitHub Releases): 新しい `B=` (例 `build/rel`) で通常 ROM をビルドし、`sr32x.32x`、`LICENSE`、
+  `docs/dist/readme.txt` (名前は readme.txt) を zip にして `gh release create`。
+  v0.9.0 (2026-12-09、41ce58d、ROM の SHA-256 709c1c60…811a)。
 
 ## 4. 実機の計測 (`-DPART_PROF`)
 
