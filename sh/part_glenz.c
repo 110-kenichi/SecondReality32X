@@ -107,7 +107,6 @@ typedef struct {
     edge_t ne[MAX_EDGES];
     s16 omin[2][200], omax[2][200];     /* per buffer: the object's x
                                          * range drawn there last */
-    u32 rowbuf[2][80];          /* per CPU: one row put together */
     const u8 *rowsrc[200];      /* the page's floor rows: FC rows or 0 */
     const u8 *bg[200];          /* bgpic: the same */
     face_t faces[24];
@@ -126,6 +125,8 @@ typedef struct {
     u8 lcol[50][320];
     u8 stale[50][40];
     s16 plo[50], phi[50];       /* the last frame's x range with colour */
+    u8 track;                   /* lcol kept: from the fade (MAIN.C:544
+                                 * frame>700), well before the wipe */
 } gz_work;
 typedef char gz_work_fits[sizeof(gz_work) <= PART_WORK_BYTES ? 1 : -1];
 #define W ((gz_work *)part_work)
@@ -259,6 +260,7 @@ static void main_start(void)    /* MAIN.C:354-379 */
         W->omin[0][y] = W->omin[1][y] = 320;    /* both buffers: bgpic */
         W->omax[0][y] = W->omax[1][y] = -1;
     }
+    W->track = 0;
     for (int y = 0; y < 50; y++) {      /* no colour yet */
         u32 *l = (u32 *)W->lcol[y];
         for (int i = 0; i < 80; i++) l[i] = 0;
@@ -341,6 +343,13 @@ static void main_step(void)     /* one pass of MAIN.C:418-583 */
         b = 1280 + 789 + 64 - frame; if (b < 0) b = 0;
         for (a = 0; a < 48; a++) pal[a] = (u8)(backpal[a] * b / 64);
     } else if (frame > 700) {
+        if (!W->track) {        /* lcol from here: all of the rows once */
+            W->track = 1;
+            for (int t = 0; t < 50; t++) {
+                W->plo[t] = 0;
+                W->phi[t] = 319;
+            }
+        }
         if (frame < 765) {
             b = 764 - frame; if (b < 0) b = 0;
             for (a = 0; a < 48; a++) pal[a] = (u8)(backpal[a] * b / 64);
@@ -610,6 +619,11 @@ static void add_faces(void)
  * take units of 8 rows (sh/split.h). The PC model of the original
  * (16-bit ints, the ASM register by register) matches the shown buffer
  * in every frame, also with the units in a random order. */
+/* a word put together pixel by pixel (big-endian: first pixel in the
+ * top byte); the PC model of the original (little-endian) swaps it */
+#ifndef GZ_WORD
+#define GZ_WORD(w) (w)
+#endif
 #define GZ_UR      8            /* rows a unit */
 #define GZ_UNITS   (200 / GZ_UR)
 #define GZ_ACT     48           /* active edges (34 at most, see the top) */
@@ -634,7 +648,7 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
         ax[na] = (s32)((u32)e->x + (u32)e->dx * (u32)(y0 - e->y1));
         ai[na++] = (u8)i;
     }
-    u8 *rb = (u8 *)W->rowbuf[cpu];
+    (void)cpu;
     for (int yrow = y0; yrow < y0 + GZ_UR; yrow++) {
         for (int b = W->nep[yrow]; b && na < GZ_ACT; b = W->ne[b].next) {
             ax[na] = W->ne[b].x;
@@ -671,7 +685,7 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
         *om0 = (s16)lo;
         *om1 = (s16)hi;
         u8 *lc = 0, *st = 0;
-        if (yrow >= 150) {      /* the last frame's range: lcol there too */
+        if (yrow >= 150 && W->track) {  /* the last frame's range too */
             int t = yrow - 150;
             lc = W->lcol[t];
             st = W->stale[t];
@@ -682,40 +696,50 @@ static RAMCODE __attribute__((noinline)) void gz_unit(u32 u, u32 cpu)
         }
         if (b < a)
             continue;
-        a &= ~3;
-        b |= 3;
+        /* 4 pixels a word, put together in a register and written to
+         * the back buffer (2026-12-08 hardware p3prof: J 19043 with the
+         * row put together byte by byte in SDRAM first) */
         const u8 *s = W->bg[yrow];
-        u8 col = 0;
-        int k = 0, x = a;
-        while (k < n && ex[k] <= x)
-            col ^= ec[k++];
-        while (x <= b) {
-            int nx = k < n && ex[k] <= b ? ex[k] : b + 1;
-            if (lc)
-                for (; x < nx; x++) {
-                    u8 m = (u8)(1 << (x & 7));
-                    if (lc[x] == col) {
-                        if (st[x >> 3] & m) {   /* unchanged since the wipe */
-                            rb[x] = 0;
-                            continue;
-                        }
-                    } else {
-                        lc[x] = col;
-                        st[x >> 3] &= (u8)~m;
-                    }
-                    rb[x] = s ? col | s[x] : col;
-                }
-            else if (s)
-                for (; x < nx; x++) rb[x] = col | s[x];
-            else
-                for (; x < nx; x++) rb[x] = col;
-            while (k < n && ex[k] == nx)
-                col ^= ec[k++];
-        }
-        const u32 *sw = (const u32 *)rb;
+        const u32 *sw = (const u32 *)s;
         volatile u32 *d = (volatile u32 *)IMG_LINE(yrow);
-        for (int i = a >> 2; i <= b >> 2; i++)
-            d[i] = sw[i];
+        u32 col = 0;
+        int k = 0;
+        while (k < n && ex[k] <= (a & ~3))
+            col ^= ec[k++];
+        for (int i = a >> 2; i <= b >> 2; i++) {
+            int x0 = i << 2;
+            u32 w;
+            if (lc) {           /* rows 150..199 after the fade began */
+                w = 0;
+                for (int x = x0; x < x0 + 4; x++) {
+                    while (k < n && ex[k] <= x)
+                        col ^= ec[k++];
+                    u8 m = (u8)(1 << (x & 7)), v;
+                    if (lc[x] == (u8)col && (st[x >> 3] & m)) {
+                        v = 0;                  /* unchanged since the wipe */
+                    } else {
+                        lc[x] = (u8)col;
+                        st[x >> 3] &= (u8)~m;
+                        v = (u8)(s ? col | s[x] : col);
+                    }
+                    w = w << 8 | v;
+                }
+                d[i] = GZ_WORD(w);
+                continue;
+            }
+            if (k >= n || ex[k] > x0 + 3) {
+                w = col * 0x01010101u;          /* no change in the word */
+            } else {
+                w = 0;
+                for (int x = x0; x < x0 + 4; x++) {
+                    while (k < n && ex[k] <= x)
+                        col ^= ec[k++];
+                    w = w << 8 | col;
+                }
+                w = GZ_WORD(w);
+            }
+            d[i] = s ? w | sw[i] : w;
+        }
     }
 }
 
