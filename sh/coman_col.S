@@ -1,52 +1,107 @@
-! 3DSINFLD: one column of COMAN/THELOOP.INC in SH-2 code: col_c in
-! sh/part_coman.c step for step (the notes and the fixed point are there;
-! the host harness checks col_c, COMAN_SELFTEST compares the two).
+! 3DSINFLD: a run of COMAN/THELOOP.INC blocks of one column in SH-2 code:
+! run_c in sh/part_coman.c step for step (the notes and the fixed point
+! are there; the host harness checks run_c, COMAN_SELFTEST compares the
+! two on the SH-2).
 !
-! u32 coman_col_asm(const coman_col_args *a): a->s, a->d (si, di + 1:
-! the low words count), a->xs, a->ys (xsina1, ysina1), a->p (the frame
-! buffer word for vbuf row 199: rows below the image go to the frame
-! buffer's spare lines), a->t (W1DTA / W2DTA interleaved: w1[i] at byte
-! 2i, w2[i] at 2i + 1), a->blk (THELOOP.INC blocks: s16 bx add, s16 dx
-! add, u32 eax add). Returns the word above the last row written.
+! void coman_run(coman_st *c, const coman_blk *b, u32 n, const s8 *base):
+! n blocks from b of the column whose state is c (loaded, then stored
+! back). The tables are cached; a unit runs its 16 columns block range by
+! block range (sh/part_coman.c unit), so the columns next to each other
+! read the same cache lines.
 !
-! Registers: r1 V (ax << 16 | fraction), r2 K (the seeko add), r3 si, r4
-! di + 1, r5 / r6 the wave adds, r7 bx << 16, r8 table, r9 frame buffer,
-! r10 block, r11 -320 (one row up), r12 blocks left, r13 colour word, r14
-! K's add a row, r0 temporary.
+! c: +0 S (s' << 16 | 0, swap.w = the w1 offset s'; COMAN_A: | 0xFFFF,
+! offset s' - 65536), +4 D (d' << 16 | 1, swap.w = 65536 + d', the w2
+! table; COMAN_A: R1 = 5 i << 17), +8 / +12 their adds, +16 V, +20 K,
+! +24 K's add a row, +28 the frame buffer word, +32 R2 = i << 18 and +36
+! its add (COMAN_A).
+!
+! Registers: r1 V (ax << 16 | fraction), r2 K (the seeko add), r3 S, r4 D,
+! r5 / r6 their adds, r7 bx << 16, r8 base, r9 frame buffer, r10 block,
+! r11 -320 (one row up), r12 blocks left, r13 colour word, r14 K's add a
+! row, r0 temporary. COMAN_A: r4 R1, r6 R2, MACL / MACH their adds, r13
+! also a temporary in the seek.
 
 	.section .data.ramcode,"awx",@progbits
 	.align	2
 
-.macro	BLOCKS	m, small=0, nost=0
-.Lseek\m:
+	.global	_coman_run
+_coman_run:
+	mov.l	r8,@-r15
+	mov.l	r9,@-r15
+	mov.l	r10,@-r15
+	mov.l	r11,@-r15
+	mov.l	r12,@-r15
+	mov.l	r13,@-r15
+	mov.l	r14,@-r15
+	mov.l	r4,@-r15		! the state, for the end
+	mov	r5,r10
+	mov	r6,r12
+	mov	r7,r8
+	mov.l	@r4,r3
+	mov.l	@(8,r4),r5
+	mov.l	@(16,r4),r1
+	mov.l	@(20,r4),r2
+	mov.l	@(24,r4),r14
+	mov.l	@(28,r4),r9
+#ifdef COMAN_A
+	mov.l	@(12,r4),r0
+	lds	r0,macl
+	mov.l	@(36,r4),r0
+	lds	r0,mach
+	mov.l	@(32,r4),r6
+#else
+	mov.l	@(12,r4),r6
+#endif
+	mov.l	@(4,r4),r4
+	mov	#-80,r11
+	shll2	r11			! -320
+.Lseek:
 	add	r5,r3			! add si, xsina
-	.if \small			! COMAN_DIAG: 256 bytes of the table
-	extu.b	r3,r0
-	.else
-	extu.w	r3,r0
-	.endif
+	swap.w	r3,r0
 	mov.b	@(r0,r8),r7		! mov bx, fs:[si]
+#ifdef COMAN_A
+	sts	macl,r0
+	add	r0,r4			! R1: 5 i << 17
+	sts	mach,r0
+	add	r0,r6			! R2: i << 18
+	mov	r4,r0			! 1024 + (5 i >> 5) & 1023
+	sett
+	rotcr	r0
+	shlr16	r0
+	shlr2	r0
+	shlr2	r0
+	shlr	r0
+	mov.b	@(r0,r8),r13		! wavesin[k1] / 5 + 40
+	mov	r6,r0			! 3072 + (i >> 4) & 1023
+	sett
+	rotcr	r0
+	sett
+	rotcr	r0
+	shlr16	r0
+	shlr2	r0
+	shlr2	r0
+	mov.b	@(r0,r8),r0		! wavesin[k2] / 6 + 44
+	add	r13,r0
+	mov.b	@(r0,r8),r0		! (... - 84) * 7 / 9 = w2
+#else
 	add	r6,r4			! add di, ysina
-	.if \small
-	extu.b	r4,r0
-	.else
-	extu.w	r4,r0
-	.endif
+	swap.w	r4,r0
 	mov.b	@(r0,r8),r0
+#endif
 	add	r0,r7			! add bx, gs:[di]
 	mov.w	@r10,r0
 	add	r0,r7			! add bx, const
 	shll16	r7
 	cmp/ge	r7,r1			! cmp ax, bx; jge _@seeko
-	bf	.Lhit\m
-.Lseeko\m:
+	bf	.Lhit
+.Lseeko:
 	add	r2,r1			! add eax, ecx ...
 	dt	r12
-	bf/s	.Lseek\m
+	bf/s	.Lseek
 	add	#8,r10
-	bra	.Ldone\m
+	bra	.Ldone
 	nop
-.Lhit\m:
+.Lhit:
 	mov.w	@(2,r10),r0		! lea dx, [bx + const]; shr dl, 1
 	swap.w	r7,r13
 	add	r0,r13
@@ -57,60 +112,25 @@
 	or	r0,r13
 	mov.l	@(4,r10),r0
 	swap.w	r0,r0			! the eax add, integer high
-.Lrow\m:
+.Lrow:
 	add	r0,r1			! add eax, const
-	.if \nost			! COMAN_DIAG: no store
-	nop
-	.else
 	mov.w	r13,@r9			! mov es:[bp], dl
-	.endif
 	add	r11,r9
 	cmp/ge	r7,r1
-	bf/s	.Lrow\m
+	bf/s	.Lrow
 	add	r14,r2			! the row's ecx add
-	bra	.Lseeko\m
+	bra	.Lseeko
 	nop
-.Ldone\m:
-.endm
-
-.macro	COLFN	name, sfx, small=0, nost=0
-	.global	_\name
-_\name:
-	mov.l	r8,@-r15
-	mov.l	r9,@-r15
-	mov.l	r10,@-r15
-	mov.l	r11,@-r15
-	mov.l	r12,@-r15
-	mov.l	r13,@-r15
-	mov.l	r14,@-r15
-	mov.l	@r4,r3
-	mov.l	@(8,r4),r5
-	mov.l	@(12,r4),r6
-	mov.l	@(16,r4),r9
-	mov.l	@(20,r4),r8
-	mov.l	@(24,r4),r10
-	mov.l	@(4,r4),r4
-	add	r5,r3			! block 0: only its seeko
-	add	r6,r4
-	add	#8,r10
-	mov.l	.Lv0\sfx,r1
-	mov.l	.Lk1\sfx,r2
-	mov	#-80,r11
-	shll2	r11			! -320
-	mov	#10,r14
-	shll8	r14			! 0x0A00
-	mov	#63,r12
-	BLOCKS	1\sfx, \small, \nost
-	shll	r5			! xsina2 = xsina1 * 2
-	shll	r6
-	shll	r2			! K = 2 K + 0x10000
-	mov	#1,r0
-	shll16	r0
-	add	r0,r2
-	shll	r14			! 0x1400
-	mov	#64,r12
-	BLOCKS	2\sfx, \small, \nost
-	mov	r9,r0
+.Ldone:
+	mov.l	@r15+,r0		! the state
+	mov.l	r3,@r0
+	mov.l	r4,@(4,r0)
+	mov.l	r1,@(16,r0)
+	mov.l	r2,@(20,r0)
+	mov.l	r9,@(28,r0)
+#ifdef COMAN_A
+	mov.l	r6,@(32,r0)
+#endif
 	mov.l	@r15+,r14
 	mov.l	@r15+,r13
 	mov.l	@r15+,r12
@@ -119,15 +139,3 @@ _\name:
 	mov.l	@r15+,r9
 	rts
 	mov.l	@r15+,r8
-
-	.align	2
-.Lv0\sfx:	.long	0xFFF9EC00		! COMAN_V0
-.Lk1\sfx:	.long	0xFFF9EC01		! COMAN_K1
-.endm
-
-	COLFN	coman_col_asm, a
-#ifdef COMAN_DIAG
-	COLFN	coman_col_ns, b, 0, 1
-	COLFN	coman_col_sm, c, 1, 0
-	COLFN	coman_col_nssm, d, 1, 1
-#endif

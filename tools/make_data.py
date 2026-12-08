@@ -223,6 +223,40 @@ def le_words_s8(name, src, count):
     return bytes(v & 255 for v in vals), 0, None
 
 
+def coman_w2small(name, src, w2src):
+    """3DSINFLD W2 from WAVE.H (COMAN/MAIN.C:191-195): w2[u] =
+    (wavesin[(5u >> 5) & 1023] / 5 + wavesin[(u >> 4) & 1023] / 6) * 7 / 9
+    (C division: toward 0). 4096 bytes, s8: [0..179] T[j] = (j - 84) * 7 / 9,
+    [1024 + k] wavesin[k] / 5 + 40, [3072 + k] wavesin[k] / 6 + 44, so that
+    w2[u] = T[a[1024 + k1] + a[3072 + k2]] (sh/coman_col.S, COMAN_A). Checked
+    here against W2DTA.BIN, all 32768 values."""
+    import re
+    txt = open(os.path.join(ROOT, src), encoding='ascii').read()
+    ws = [int(v) for v in re.findall(r'-?\d+', txt)]
+    assert len(ws) == 1024, (name, len(ws))
+    def cdiv(a, b):
+        q = abs(a) // abs(b)
+        return q if (a < 0) == (b < 0) else -q
+    out = bytearray(4096)
+    for j in range(180):
+        out[j] = cdiv((j - 84) * 7, 9) & 255
+    for k in range(1024):
+        a, b = cdiv(ws[k], 5) + 40, cdiv(ws[k], 6) + 44
+        assert -128 <= a < 128 and -128 <= b < 128
+        out[1024 + k] = a & 255
+        out[3072 + k] = b & 255
+    w2 = struct.unpack('<32768h', open(os.path.join(ROOT, w2src), 'rb').read())
+    sb = lambda v: v - 256 if v > 127 else v
+    for u in range(32768):
+        k1, k2 = (5 * u >> 5) & 1023, (u >> 4) & 1023
+        j = sb(out[1024 + k1]) + sb(out[3072 + k2])
+        assert 0 <= j < 180, (u, j)
+        assert sb(out[j]) == w2[u], (name, u)
+        assert w2[u] == cdiv((cdiv(ws[k1], 5) + cdiv(ws[k2], 6)) * 7, 9)
+    print(f'{name}: 4096 bytes, W2DTA.BIN matched')
+    return bytes(out), 0, None
+
+
 def coman_loop(name, src):
     """COMAN/THELOOP.INC (made by DOLOOP.C; the .inc, not DOLOOP.C, is what
     3DSINFLD.EXE links): every block _@seekJ checked against its template,
@@ -759,6 +793,9 @@ entries = [
     # vid_cameraangle) and AFILLDIV.INC (_afilldiv, drawfill_grd), ADATA.ASM
     inc_words('visutan', 'assets/visu/AVISTAN.INC', 256),
     inc_words('visudiv', 'assets/visu/AFILLDIV.INC', 512),
+    # 56 sh/part_coman.c COMAN_A: W2 from reference/SecondReality/COMAN/WAVE.H
+    # (MAIN.C:191-195), checked against W2DTA.BIN
+    coman_w2small('comanw2s', 'assets/coman/WAVE.H', 'assets/coman/W2DTA.BIN'),
 ]
 
 head = 8 + 12 * len(entries)

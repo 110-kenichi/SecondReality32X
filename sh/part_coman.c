@@ -16,7 +16,7 @@
  * rows upwards, the ray climbing by the block's eax add a row and its
  * direction (ecx) by 2560 / 65536. eax and ecx keep the integer part in
  * the low word and the fraction in the high word (here plain fixed point,
- * shown to give the same rows: col_c).
+ * shown to give the same rows: run_c).
  *
  * ASM.ASM docopy (page at 0xA000 / 0xA800 + 5 * startrise, i.e.
  * startrise rows down): screen rows 52..69 zero, rows 70..209 = vbuf rows
@@ -24,7 +24,7 @@
  * vbuf is never cleared otherwise.
  *
  * Here: every column is drawn straight into the back frame buffer, 16 bits
- * (2 pixels) a row (sh/coman_col.S; units of 2 columns shared by the two
+ * (2 pixels) a row (sh/coman_col.S; units of 16 columns shared by the two
  * SH2s); screen row = vbuf row + 10 + startrise, the rows below the image
  * into the buffer's spare lines (COMAN_BLACK). A PC model of
  * the original (MAIN.C + THELOOP.INC with the x86 flags; 4444 frames,
@@ -79,14 +79,14 @@
 #define DATA_W1        37       /* W1DTA.BIN as s8 */
 #define DATA_W2        38       /* W2DTA.BIN as s8 */
 #define DATA_LOOP      39       /* THELOOP.INC blocks */
+#define DATA_W2S       56       /* COMAN_A: w2 from WAVE.H */
 
 #define COLS           160
-#define COL_UNIT       2        /* columns a unit */
+#define COL_UNIT       16       /* columns a unit (sh/coman_col.S: cache) */
 #define UNITS          (COLS / COL_UNIT)
 
 static const s16 *sin1024;
-static const s8 *wt;                   /* part_work: w1[i] at 2i, w2[i] at 2i + 1
-                                           (read cache-through) */
+static const s8 *wt;                   /* the tables' base (coman_init; cached) */
 typedef struct { s16 bxa, dxa; u32 inc; } coman_blk;
 static coman_blk blk[128];
 
@@ -96,8 +96,7 @@ static struct {
     s16 hide;                           /* vbuf rows below the image: 10 + startrise */
     u8 buf;
     s16 xs[COLS], ys[COLS];             /* xa & ~1, ya & ~1 */
-    const s8 *t;                        /* wt (COMAN_DIAG: by turns) */
-    u8 cm;                              /* COMAN_DIAG: the column's way */
+    const s8 *t;                        /* wt */
 } cj;
 static u8 ctop[2][COLS];                /* the buffer's top row of a column (200: none) */
 
@@ -106,10 +105,7 @@ static s16 rot, rot2, xwav, ywav;
 
 #ifdef PART_PROF
 static u16 t_draw, t_max, n_over;
-#endif
-#ifdef COMAN_DIAG       /* with PART_PROF: line 3 T / C, avg and max */
-static u32 dg_m, dg_n_all, dg_sum[4], dg_n[4], dg_max[4], dg_mu, dg_musum;
-u32 coman_col_ns(const void *), coman_col_sm(const void *), coman_col_nssm(const void *);
+static u32 t_sum, t_n;
 #endif
 
 enum { P_WAIT, P_RUN, P_DONE };
@@ -126,16 +122,7 @@ static u8 pal[768];
 #define COMAN_BLACK   0x1FE00
 #define FB16(y)       ((volatile u16 *)IMG_LINE(y))
 
-/* ---- one column (THELOOP.INC) ---- */
-
-typedef struct {
-    u32 s, d;                           /* si, di + 1 (the low words count) */
-    u32 xs, ys;                         /* xsina1, ysina1 */
-    volatile u16 *p;                    /* the word of vbuf row 199 */
-    const s8 *t;                        /* wt */
-    const coman_blk *blk;
-} coman_col_args;
-u32 coman_col_asm(const coman_col_args *a);     /* sh/coman_col.S */
+/* ---- the columns (THELOOP.INC) ---- */
 
 /* THELOOP.INC keeps eax / ecx with the integer in the low word and the
  * fraction in the high word; its adds (add eax, x; adc ax, 0 / add eax,
@@ -150,44 +137,84 @@ u32 coman_col_asm(const coman_col_args *a);     /* sh/coman_col.S */
  * hit (bx <= 41 + 63 - 240 < 0 = ax; W1 / W2 maxima, THELOOP.INC _@seek0),
  * so it is only its seeko: eax 0EC00FFF9h (V 0FFF9EC00h). A PC model of
  * the asm with the x86 flags against this, for every column of all 4444
- * frames the part can show (2026-12-06): the same rows and colours. */
+ * frames the part can show (2026-12-06): the same rows and colours.
+ *
+ * The wave positions: si (even) reads w1[si / 2], di (odd) w2[di / 2],
+ * both 16 bits. Kept halved, s' = si / 2 and d' = di / 2 with the halved
+ * adds, 16 bits: the tables are written twice (64 KB each), so that
+ * table[s'] = w1[s' & 32767] (s' = si / 2 mod 32768 as it must be). S, D
+ * hold them in the high word, so that swap.w gives the offset from base
+ * with the low word: S = s' << 16 (w1 at base), D = d' << 16 | 1 (w2 at
+ * base + 65536).
+ *
+ * COMAN_A (case A of 2026-12-06): w2 is not read but made from WAVE.H as
+ * MAIN.C:191-195 (data 56, tools/make_data.py coman_w2small, checked there
+ * against W2DTA.BIN): i = d', k1 = (5 i >> 5) & 1023, k2 = (i >> 4) & 1023,
+ * w2 = T[a[1024 + k1] + a[3072 + k2]] with the small tables at base and w1
+ * at base - 65536 (S = s' << 16 | 0xFFFF). D = R1 = 5 i << 17 (k1 = R1 >>
+ * 22; 5 i mod 32768 as i is mod 32768), R2 = i << 18 (k2 = R2 >> 22). */
 #define COMAN_V0   0xFFF9EC00u
 #define COMAN_K1   (0xFFFAEC00u - 65535u)
 
+typedef struct {
+    u32 s, d, xs, ys;                   /* S, D and their adds */
+    u32 v, kk, step;                    /* V, K, K's add a row */
+    volatile u16 *p;                    /* the frame buffer word of the next row */
+#ifdef COMAN_A
+    u32 r2, dr2;                        /* R2 and its add */
+#endif
+} coman_st;
+void coman_run(coman_st *c, const coman_blk *b, u32 n, const s8 *base);   /* sh/coman_col.S */
+
+#ifdef COMAN_A
+#define COMAN_SLO   0xFFFFu
+#else
+#define COMAN_SLO   0u
+#endif
+
 /* the C version of sh/coman_col.S (the host harness checks this one;
  * COMAN_SELFTEST compares the two on the SH-2). Rows go up by `up` words
- * a row (the frame buffer: -160). Returns the word above the last row. */
-static RAMCODE volatile u16 *col_c(const coman_col_args *ca, s32 up)
+ * a row (the frame buffer: -160). In ROM: .bss has no room for it in
+ * SDRAM (the SH-2 runs it only in COMAN_SELFTEST). */
+static void run_c(coman_st *c, const coman_blk *b, u32 n, const s8 *base, s32 up)
 {
-    const s8 *t = ca->t;
-    u32 s = ca->s + ca->xs, d = ca->d + ca->ys;    /* block 0 */
-    u32 xs = ca->xs, ys = ca->ys;
-    u32 v = COMAN_V0, kk = COMAN_K1, step = 0x0A00;
-    volatile u16 *p = ca->p;
-    for (int k = 1; k < 128; k++) {
-        const coman_blk *b = &ca->blk[k];
-        if (k == 64) {                  /* xsina2, ysina2; two ecx adds */
-            xs <<= 1;
-            ys <<= 1;
-            kk = 2 * kk + 0x10000u;
-            step = 0x1400;
-        }
-        s += xs;
-        d += ys;
-        s32 bx = t[(u16)s] + t[(u16)d] + b->bxa;
+    u32 s = c->s, d = c->d, v = c->v, kk = c->kk;
+    volatile u16 *p = c->p;
+#ifdef COMAN_A
+    u32 r2 = c->r2;
+#endif
+    for (; n; n--, b++) {
+        s += c->xs;
+        d += c->ys;
+        s32 bx = base[(s32)(s << 16 | s >> 16)];
+#ifdef COMAN_A
+        r2 += c->dr2;
+        u32 i1 = (d >> 1 | 0x80000000u) >> 21, i2 = (r2 >> 2 | 0xC0000000u) >> 20;
+        bx += base[base[i1] + base[i2]];
+#else
+        bx += base[(s32)(d << 16 | d >> 16)];
+#endif
+        bx += b->bxa;
         if ((s32)v < (s32)((u32)bx << 16)) {
-            u16 c = (u16)((((u32)(bx + b->dxa) & 0xFF) >> 1) * 0x0101u);
+            u16 col = (u16)((((u32)(bx + b->dxa) & 0xFF) >> 1) * 0x0101u);
             u32 x = b->inc << 16 | b->inc >> 16;
             do {
                 v += x;
-                *p = c;
+                *p = col;
                 p += up;
-                kk += step;
+                kk += c->step;
             } while ((s32)v < (s32)((u32)bx << 16));
         }
         v += kk;
     }
-    return p;
+    c->s = s;
+    c->d = d;
+    c->v = v;
+    c->kk = kk;
+    c->p = p;
+#ifdef COMAN_A
+    c->r2 = r2;
+#endif
 }
 
 #ifdef COMAN_SELFTEST
@@ -197,56 +224,116 @@ static u32 st_bad, st_cols;
 #define ST_COLS (*(volatile u32 *)((u32)&st_cols | 0x20000000))
 #endif
 
-static RAMCODE void column(u32 a)
+/* the state of column a before block 1 (block 0: only its seeko) */
+static RAMCODE void col_start(coman_st *c, u32 a)
 {
-    coman_col_args ca;
-    ca.s = (u32)(cj.xw & ~1);
-    ca.d = (u32)(cj.yw & ~1) + 1;
-    ca.xs = (u32)(s32)cj.xs[a];
-    ca.ys = (u32)(s32)cj.ys[a];
-    ca.p = FB16(199 + cj.hide) + a;
-    ca.t = cj.t;
-    ca.blk = blk;
-#if defined(__sh__) || defined(__SH2__)
-#ifdef COMAN_DIAG
-    volatile u16 *p = (volatile u16 *)(cj.cm == 1 ? coman_col_ns(&ca)
-                                       : cj.cm == 2 ? coman_col_sm(&ca)
-                                       : cj.cm == 3 ? coman_col_nssm(&ca)
-                                       : coman_col_asm(&ca));
+    s32 xh = cj.xs[a] >> 1, yh = cj.ys[a] >> 1;     /* even: exact */
+    u32 s = (u16)((cj.xw & ~1) + cj.xs[a]) >> 1;    /* si / 2 */
+    u32 i = (u16)((cj.yw & ~1) + 1 + cj.ys[a]) >> 1; /* di / 2 */
+    c->s = s << 16 | COMAN_SLO;
+    c->xs = (u32)xh << 16;
+#ifdef COMAN_A
+    c->d = 5 * i << 17;
+    c->ys = (u32)(5 * yh) << 17;
+    c->r2 = i << 18;
+    c->dr2 = (u32)yh << 18;
 #else
-    volatile u16 *p = (volatile u16 *)coman_col_asm(&ca);
+    c->d = i << 16 | 1;
+    c->ys = (u32)yh << 16;
 #endif
-#ifdef COMAN_SELFTEST
-    {
-        u16 r[400];                     /* (in the stack: both CPUs) */
-        coman_col_args cb = ca;
-        cb.p = (volatile u16 *)(r + 399);
-        volatile u16 *q = col_c(&cb, -1);
-        u32 n = (u32)((r + 399) - (u16 *)q), bad = (u32)(ca.p - p) != n * (IMG_W / 2);
-        for (u32 i = 0; !bad && i < n; i++)
-            if (ca.p[-(s32)i * (IMG_W / 2)] != r[399 - i])
-                bad = 1;
-        ST_COLS = ST_COLS + 1;
-        if (bad)
-            ST_BAD = ST_BAD + 1;
-    }
-#endif
-#else
-    volatile u16 *p = col_c(&ca, -(IMG_W / 2));
-#endif
-    /* rows above the new top that this buffer showed: 0 */
-    u32 row = (u32)(p - FB16(0) - a) / (IMG_W / 2);   /* above the last row */
-    u32 nt = row + 1 < 200 ? row + 1 : 200;
-    u8 *ct = &ctop[cj.buf][a];
-    for (u32 y = *ct; y < nt; y++)
-        FB16(y)[a] = 0;
-    *ct = (u8)nt;
+    c->v = COMAN_V0;
+    c->kk = COMAN_K1;
+    c->step = 0x0A00;
+    c->p = FB16(199 + cj.hide) + a;
 }
 
-static RAMCODE void unit(u32 u)
+/* blocks 64 on: xsina2 = 2 xsina1 (two ecx adds a seeko) */
+static RAMCODE void col_half(coman_st *c)
 {
+    c->xs <<= 1;
+    c->ys <<= 1;
+#ifdef COMAN_A
+    c->dr2 <<= 1;
+#endif
+    c->kk = 2 * c->kk + 0x10000u;
+    c->step = 0x1400;
+}
+
+/* a unit: COL_UNIT columns, block range by block range (cache): blocks
+ * 1..32, 33..63, 64..95, 96..127 (range r from rng(r) to rng(r + 1)) */
+#define RNG(r)  ((r) == 0 ? 1u : (r) == 1 ? 33u : 32u * (r))
+#ifdef COMAN_SELFTEST
+#define UNIT_CODE                       /* ROM: no room in SDRAM */
+#else
+#define UNIT_CODE RAMCODE
+#endif
+
+/* tag: the slave's job tag (0: the master). The slave mixes a piece of
+ * sound between the ranges too, while the master has 2 units or more
+ * before u (sh/split.h SPLIT_MIX: between units only, with 10 units it
+ * mixed rarely; ares 2026-12-08, 16-column units: F 0 -> 75 in 20 s) */
+static UNIT_CODE void unit(u32 u, u32 tag)
+{
+    coman_st st[COL_UNIT];              /* (the stack: .bss is full) */
+    u32 a0 = u * COL_UNIT;
     for (u32 i = 0; i < COL_UNIT; i++)
-        column(u * COL_UNIT + i);
+        col_start(&st[i], a0 + i);
+#ifdef COMAN_SELFTEST
+    coman_st st0[COL_UNIT];
+    for (u32 i = 0; i < COL_UNIT; i++)
+        st0[i] = st[i];
+#endif
+    for (int r = 0; r < 4; r++) {
+        const coman_blk *b = &blk[RNG(r)];
+        u32 n = (r == 3 ? 128u : RNG(r + 1)) - RNG(r);
+        for (u32 i = 0; i < COL_UNIT; i++) {
+            if (r == 2)
+                col_half(&st[i]);
+#if defined(__sh__) || defined(__SH2__)
+            coman_run(&st[i], b, n, cj.t);
+#else
+            run_c(&st[i], b, n, cj.t, -(IMG_W / 2));
+#endif
+        }
+        if (tag && mixer_pending()) {
+            u32 m = SPLIT_CT(split_lo);
+            if (SPLIT_TAG(m) == tag && u >= SPLIT_NUM(m) + 2)
+                mixer_poll_piece();
+        }
+    }
+    for (u32 i = 0; i < COL_UNIT; i++) {
+        u32 a = a0 + i;
+        volatile u16 *p = st[i].p;
+#ifdef COMAN_SELFTEST
+        {
+            u16 rw[400];                /* (in the stack: both CPUs) */
+            coman_st c = st0[i];
+            volatile u16 *p0 = c.p;
+            c.p = (volatile u16 *)(rw + 399);
+            for (int r = 0; r < 4; r++) {
+                if (r == 2)
+                    col_half(&c);
+                run_c(&c, &blk[RNG(r)], (r == 3 ? 128u : RNG(r + 1)) - RNG(r), cj.t, -1);
+            }
+            u32 nr = (u32)((rw + 399) - (u16 *)c.p);
+            u32 bad = (u32)(p0 - p) != nr * (IMG_W / 2) || c.v != st[i].v
+                      || c.s != st[i].s || c.d != st[i].d;
+            for (u32 k = 0; !bad && k < nr; k++)
+                if (p0[-(s32)k * (IMG_W / 2)] != rw[399 - k])
+                    bad = 1;
+            ST_COLS = ST_COLS + 1;
+            if (bad)
+                ST_BAD = ST_BAD + 1;
+        }
+#endif
+        /* rows above the new top that this buffer showed: 0 */
+        u32 row = (u32)(p - FB16(0) - a) / (IMG_W / 2);   /* above the last row */
+        u32 nt = row + 1 < 200 ? row + 1 : 200;
+        u8 *ct = &ctop[cj.buf][a];
+        for (u32 y = *ct; y < nt; y++)
+            FB16(y)[a] = 0;
+        *ct = (u8)nt;
+    }
 }
 
 RAMCODE void coman_slave(u32 kind, u32 a, const void *b, u32 seq)
@@ -254,7 +341,7 @@ RAMCODE void coman_slave(u32 kind, u32 a, const void *b, u32 seq)
     (void)kind; (void)a; (void)b;
     u32 tag = SPLIT_SLAVE_TAG(seq);
     cache_purge();
-    SPLIT(1, tag, UNITS, unit(u), );
+    SPLIT(1, tag, UNITS, unit(u, tag), );
 }
 
 /* ---- MAIN.C doit ---- */
@@ -291,29 +378,13 @@ static void draw(void)
     cj.hide = (s16)(10 + startrise);
     cj.buf = (u8)bb;
     cj.t = wt;
-#ifdef COMAN_DIAG
-    /* measurement, frame by frame by turns: 0 as it is, 1 no frame
-     * buffer stores, 2 the wave reads from 256 cached bytes of the table,
-     * 3 both (wrong pictures in 1-3). 2026-12-06 hardware, cache-through /
-     * cached table by turns: T 30760 / 32119, C 33697 / 37010 (avg / max) */
-    dg_m = dg_n_all++ & 3;
-    cj.cm = (u8)dg_m;
-    if (dg_m >= 2)
-        cj.t = (const s8 *)part_work;
-#endif
     for (int a = 0; a < COLS; a++) {
         cj.xs[a] = (s16)(col_xa(a) & ~1);
         cj.ys[a] = (s16)(col_ya(a) & ~1);
     }
     split_post(JOB_COMAN, 0, 0, UNITS);
-#ifdef COMAN_DIAG
-    dg_mu = 0;                          /* the master's units */
-    u32 w = SPLIT(0, 0, UNITS, { unit(u); dg_mu++; }, );
-    SPLIT_REST(w, UNITS, { unit(u); dg_mu++; });
-#else
-    u32 w = SPLIT(0, 0, UNITS, unit(u), );
-    SPLIT_REST(w, UNITS, unit(u));
-#endif
+    u32 w = SPLIT(0, 0, UNITS, unit(u, 0), );
+    SPLIT_REST(w, UNITS, unit(u, 0));
 }
 
 /* ---- the part ---- */
@@ -376,17 +447,30 @@ static void coman_lines(void)
 void coman_init(void)
 {
     sin1024 = (const s16 *)demo_data(DATA_DOTSIN, 0);
-    {                                   /* w1, w2 interleaved */
+    {
+        /* part_work (cached): w1 twice at 0 (64 KB); then w2 twice at
+         * 64 KB, or COMAN_A the small tables at 64 KB (see run_c). The
+         * slave purges its cache at each job. (2026-12-06 with the
+         * column by column order: cached 23000, cache-through 14800 in
+         * ares; the columns of a unit block range by block range read
+         * the same lines, PC model of the SH7604 cache: 0.89 misses a
+         * block column by column, 0.34 so) */
         u8 *w = (u8 *)part_work;
-        const u8 *s1 = demo_data(DATA_W1, 0), *s2 = demo_data(DATA_W2, 0);
-        for (int i = 0; i < 32768; i++) {
-            w[2 * i] = s1[i];
-            w[2 * i + 1] = s2[i];
-        }
+        const u8 *s1 = demo_data(DATA_W1, 0);
+        for (int i = 0; i < 65536; i++)
+            w[i] = s1[i & 32767];
+#ifdef COMAN_A
+        const u8 *t = demo_data(DATA_W2S, 0);
+        for (int i = 0; i < 4096; i++)
+            w[65536 + i] = t[i];
+        wt = (const s8 *)(w + 65536);
+#else
+        const u8 *s2 = demo_data(DATA_W2, 0);
+        for (int i = 0; i < 65536; i++)
+            w[65536 + i] = s2[i & 32767];
+        wt = (const s8 *)w;
+#endif
     }
-    /* cache-through: the rays jump about the 64 KB (ares 2026-12-06,
-     * the first asm version: 23000 counts a frame cached, 14800 not) */
-    wt = (const s8 *)CACHE_THROUGH(part_work);
     {
         const u8 *d = demo_data(DATA_LOOP, 0);
         for (int k = 0; k < 128; k++, d += 8) {
@@ -411,6 +495,7 @@ void coman_init(void)
         video_set_palette(tp, PAL_TEXT_FG, 2);
     }
     t_max = n_over = 0;
+    t_sum = t_n = 0;
 #endif
     startrise = 160;                    /* MAIN.C:49-57 */
     frame = 0;
@@ -498,18 +583,10 @@ int coman_frame(u32 s)
         t_max = t_draw;
     if (t_draw > 12000)
         n_over++;
+    t_sum += t_draw;
+    t_n++;
     {
-#ifdef COMAN_DIAG
-        dg_sum[dg_m] += t_draw;
-        dg_n[dg_m]++;
-        if (dg_m == 0)
-            dg_musum += dg_mu;
-        if (t_draw > dg_max[dg_m])
-            dg_max[dg_m] = t_draw;
-#define COMAN_PROF_LINES 3
-#else
 #define COMAN_PROF_LINES 2
-#endif
         for (int y = 2; y < 2 + COMAN_PROF_LINES * TEXT_CH; y++) {
             volatile u32 *d = (volatile u32 *)IMG_LINE(y);
             for (int i = 0; i < IMG_W / 4; i++)
@@ -525,21 +602,12 @@ int coman_frame(u32 s)
         q = text_str(q, "O"); q = text_udec(q, n_over, 1);
         q = text_str(q, " R"); q = text_udec(q, (u32)startrise, 1);
         q = text_str(q, " M"); q = text_udec(q, (u32)(a + 32), 1);
+        q = text_str(q, " G"); q = text_udec(q, t_sum / t_n, 1);
 #ifdef COMAN_SELFTEST
         q = text_str(q, " S"); q = text_udec(q, ST_BAD, 1);
         q = text_str(q, " "); q = text_udec(q, ST_COLS, 1);
 #endif
         text_draw(4, 2 + TEXT_CH, buf);
-#ifdef COMAN_DIAG
-        q = buf;                        /* the ways' averages; K the */
-        q = text_str(q, "K");           /* master's units of 80 (way 0) */
-        q = text_udec(q, dg_musum / (dg_n[0] ? dg_n[0] : 1), 1);
-        for (int i = 0; i < 4; i++) {
-            q = text_str(q, " ");
-            q = text_udec(q, dg_sum[i] / (dg_n[i] ? dg_n[i] : 1), 1);
-        }
-        text_draw(4, 2 + 2 * TEXT_CH, buf);
-#endif
     }
 #endif
     video_flip_request();
