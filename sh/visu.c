@@ -618,6 +618,11 @@ static const vctx *job_c[2];
 static const u8 *job_bg;                /* the gaps: from this picture */
 static u32 job_clear;                   /* or this colour + 1 (0: none) */
 static u32 job_kind;                    /* 0 fill units, 1 objects */
+#ifdef U2_DIAG
+static u32 job_dmode;                   /* the frame's fill mode (fill_unit) */
+u32 visu_diag_mode;                     /* of the last frame */
+static u32 diag_frames;
+#endif
 static void (*unit_p)(u32 u, u32 cpu);
 
 /* The fill of a unit (4 rows) goes near to far: the unit's polygons are
@@ -641,6 +646,7 @@ typedef struct {
     cov_row cov[UNIT_ROWS];
     int ovf;
     int inorder;                /* every pixel, no ranges */
+    int nowt;                   /* U2_DIAG mode 3: no span timing */
     u32 f_tot, f_wr;            /* U2_DIAG: FRT ticks of units, writes */
 } unit_work;
 
@@ -759,8 +765,8 @@ static HOTFILL void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int 
  * (cv: 0, all), then the span joins the drawn ranges; 0 when the table
  * is full (w->ovf) */
 #ifdef U2_DIAG
-#define WT0 u16 w0_ = frt_read()
-#define WT1 w->f_wr += (u16)(frt_read() - w0_)
+#define WT0 u16 w0_ = w->nowt ? 0 : frt_read()
+#define WT1 do { if (!w->nowt) w->f_wr += (u16)(frt_read() - w0_); } while (0)
 #else
 #define WT0 do { } while (0)
 #define WT1 do { } while (0)
@@ -964,11 +970,22 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
     int nr = 0;
     w->ovf = 0;
     w->inorder = 0;
+#ifdef U2_DIAG
+    /* the frame's mode (visu_diag_mode): 1 no ranges (in order), 2 the
+     * lists read past the cache, 3 no span timing */
+    u32 dm = job_dmode;
+    w->nowt = dm == 3;
+    if (dm == 1)
+        goto inorder;
+#define LIST0(x) (dm == 2 ? (const u16 *)CACHE_THROUGH((x)->l0) : (x)->l0)
+#else
+#define LIST0(x) ((x)->l0)
+#endif
     for (int c = 0; c < 2; c++) {
         const vctx *x = job_c[c];
         if (!x)
             continue;
-        const u16 *l0 = x->l0;
+        const u16 *l0 = LIST0(x);
         for (u32 o = x->head[u]; o != NOLINK; ) {
             const u16 *r = l0 + o;
             if (nr < RECS_N)
@@ -1005,6 +1022,9 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
         }
     }
     /* in order: the background, then every polygon */
+#ifdef U2_DIAG
+inorder:
+#endif
     w->inorder = 1;
     if (gaps) {
         WT0;
@@ -1016,7 +1036,7 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
         const vctx *x = job_c[c];
         if (!x)
             continue;
-        const u16 *l0 = x->l0;
+        const u16 *l0 = LIST0(x);
         for (u32 o = x->head[u]; o != NOLINK; ) {
             const u16 *r = l0 + o;
             fill_poly(r, b0, b1, w);
@@ -1026,6 +1046,7 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
 #ifdef U2_DIAG
     w->f_tot += (u16)(frt_read() - tu);
 #endif
+#undef LIST0
 }
 
 static void ctx_reset(vctx *x)
@@ -1351,6 +1372,9 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
 #endif
     u32 t0 = vbl_ticks32(0);
 #endif
+#ifdef U2_DIAG
+    job_dmode = visu_diag_mode = diag_frames++ & 3;
+#endif
     m->seq = s->seq = 0;
     job_obj = obj;
     job_nobj = n;
@@ -1462,4 +1486,7 @@ void visu_init(void *work, u32 bytes, void *work2, u32 bytes2)
     projaddy = 100;
     projaspect = 225;
     job_bg = 0;
+#ifdef U2_DIAG
+    diag_frames = 0;
+#endif
 }
