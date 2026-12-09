@@ -141,21 +141,49 @@ static u32 fz_rloop, fz_vloop;           /* U2_LOOP: round of the R / V maximum 
 #define FZ_V_STOP 50
 static u32 fz_rn, fz_rlast, fz_vn, fz_vlast;
 /* 2026-12-09 hardware (fzl): R 54, SR 3, V 11, M 0, T 0: frames drawn,
- * the back buffer as before. Next: in those frames, did the fill units
- * run (master / slave counts), were the lists empty, does a write to the
- * back buffer read back (probe), and the FBCTL / split values */
-extern u32 visu_fz_um, visu_fz_us, visu_fz_lw, visu_fz_w, visu_fz_from;
-static u32 fz_pf;                       /* probe: write not read back */
-static u32 fz_umiss, fz_lempty;         /* stuck frames: units < 25, list 0 */
-static u32 fz_sn[6];                    /* at the last stop's 20th frame */
-static u32 fz_probe(void)
+ * the back buffer as before.
+ * User instruction 2026-12-09 (fzd): for the Z frames (the scene moved,
+ * the back buffer's signature did not change) and the normal ones (moved,
+ * changed), add up per frame: (1) polygon records in both lists, (2) fill
+ * units the master / the slave did, (3) pixels the fill wrote, (4) right
+ * after the drawing, a known value written to one pixel of the back
+ * buffer and read back: not the same (and FEN / FS then), (5) VDIV calls
+ * with divisor 0 (visu.c). The averages of both side by side; one set of
+ * the first stop's first frame, one of the frame where the drawing came
+ * back. U2_FZD: after that frame, the report stays (photo). */
+extern u32 visu_fz_um, visu_fz_us, visu_fz_rec, visu_fz_wr, visu_fz_d0;
+typedef struct { u32 rec, um, us, wr, pf, d0, fb; } fz_fr;
+enum { FZ_Z, FZ_N };
+static u32 fz_n[2], fz_srec[2], fz_sum[2], fz_sus[2], fz_swr[2], fz_spf[2], fz_sd0[2];
+static u32 fz_pffb;                     /* FBCTL at the last probe miss */
+static fz_fr fz_cand, fz_first, fz_back;
+static int fz_have_first, fz_have_back;
+#ifdef U2_FZD
+static int fz_halt;
+#endif
+/* (4): one pixel of the back buffer (row 100, x 0): its value xor 0xFF
+ * written, read back, the value put back; 1 = not read back */
+static u32 fz_probe(u32 *fb)
 {
-    volatile u32 *p = (volatile u32 *)IMG_LINE(100);
-    u32 v = *p, r;
-    *p = ~v;
+    volatile u8 *p = IMG_LINE(100);
+    u8 v = *p, r;
+    *fb = MARS_VDP_FBCTL;
+    *p = (u8)(v ^ 0xFF);
     r = *p;
     *p = v;
-    return r != ~v;
+    return r != (u8)(v ^ 0xFF);
+}
+static void fz_add(int k, const fz_fr *f)
+{
+    fz_n[k]++;
+    fz_srec[k] += f->rec;
+    fz_sum[k] += f->um;
+    fz_sus[k] += f->us;
+    fz_swr[k] += f->wr >> 4;            /* 16 pixels (no u32 overflow) */
+    fz_spf[k] += f->pf;
+    fz_sd0[k] += f->d0;
+    if (f->pf)
+        fz_pffb = f->fb;
 }
 static u32 fz_sig(void)
 {
@@ -445,6 +473,81 @@ static void dg_lines(int i)
 #ifndef PART_PROF
 /* the screen at the part's end: black, the lines in white, both buffers;
  * returns 1 after about 6 s (420 70 Hz steps) */
+#ifdef U2_FREEZE
+/* page 2 (11 rows of 26 characters, sh/text.h: 12x18 cells, 200 rows) */
+static void fz_txt(int i, char *buf)
+{
+    text_draw(4, 2 + i * TEXT_CH, buf);
+}
+static char *fz_kv(char *q, const char *k, u32 v, int n)
+{
+    q = text_str(q, k);
+    return text_udec(q, v, n);
+}
+static u32 fz_avg(u32 s, int k)
+{
+    return fz_n[k] ? s / fz_n[k] : 0;
+}
+static void fz_frame_rows(int i, const char *h, const fz_fr *f, int have)
+{
+    char buf[32], *q = buf;
+    fz_fr z = { 0, 0, 0, 0, 0, 0, 0 };
+    if (!have)
+        f = &z;
+    q = text_str(q, h);
+    q = fz_kv(q, " R", f->rec, 4);
+    q = fz_kv(q, " U", f->um, 2);
+    q = fz_kv(q, "/", f->us, 2);
+    q = fz_kv(q, " D", f->d0, 3);
+    fz_txt(i, buf);
+    q = buf;
+    q = text_str(q, h);
+    q = fz_kv(q, " W", f->wr, 6);
+    q = fz_kv(q, " P", f->pf, 1);
+    q = fz_kv(q, " E", (f->fb >> 1) & 1, 1);       /* FEN */
+    q = fz_kv(q, " S", f->fb & 1, 1);              /* FS */
+    fz_txt(i + 1, buf);
+}
+static void fz_page2(void)
+{
+    char buf[32], *q;
+    q = buf;
+#ifdef U2_LOOP
+    q = fz_kv(q, "P2 LOOP", u2_loops + 1, 3);
+#else
+    q = text_str(q, "P2");
+#endif
+    q = fz_kv(q, " SR", fz_rn, 3);
+    fz_txt(0, buf);
+    q = fz_kv(buf, "FR Z", fz_n[FZ_Z], 5);
+    q = fz_kv(q, " N", fz_n[FZ_N], 6);
+    fz_txt(1, buf);
+    q = fz_kv(buf, "REC Z", fz_avg(fz_srec[FZ_Z], FZ_Z), 4);
+    q = fz_kv(q, " N", fz_avg(fz_srec[FZ_N], FZ_N), 4);
+    fz_txt(2, buf);
+    q = fz_kv(buf, "UM Z", fz_avg(fz_sum[FZ_Z], FZ_Z), 2);
+    q = fz_kv(q, " N", fz_avg(fz_sum[FZ_N], FZ_N), 2);
+    q = fz_kv(q, " US Z", fz_avg(fz_sus[FZ_Z], FZ_Z), 2);
+    q = fz_kv(q, " N", fz_avg(fz_sus[FZ_N], FZ_N), 2);
+    fz_txt(3, buf);
+    q = fz_kv(buf, "WR Z", fz_avg(fz_swr[FZ_Z], FZ_Z) * 16, 6);
+    q = fz_kv(q, " N", fz_avg(fz_swr[FZ_N], FZ_N) * 16, 6);
+    fz_txt(4, buf);
+    q = fz_kv(buf, "PF Z", fz_spf[FZ_Z], 5);
+    q = fz_kv(q, " N", fz_spf[FZ_N], 5);
+    q = fz_kv(q, " E", (fz_pffb >> 1) & 1, 1);
+    q = fz_kv(q, " S", fz_pffb & 1, 1);
+    fz_txt(5, buf);
+    q = fz_kv(buf, "D0 Z", fz_sd0[FZ_Z], 5);
+    q = fz_kv(q, " N", fz_sd0[FZ_N], 5);
+    fz_txt(6, buf);
+    fz_frame_rows(7, "1ST", &fz_first, fz_have_first);
+    fz_frame_rows(9, "END", &fz_back, fz_have_back);
+    (void)q;
+}
+static int page;
+#endif
+
 static int dg_report(u32 steps70, int e)
 {
     static u32 t;
@@ -456,6 +559,11 @@ static int dg_report(u32 steps70, int e)
         video_fill(0);
         video_set_border(0);
         video_set_palette(pal, 0, 3);
+#ifdef U2_FREEZE
+        if (!page) {
+#else
+        {
+#endif
 #ifdef U2_LOOP
         dg_line(0, e ? "E" : "A", 0, 0, " LOOP", u2_loops + 1, 3, 0, 0, 0);   /* this round */
 #else
@@ -470,9 +578,11 @@ static int dg_report(u32 steps70, int e)
         dg_line(8, "SR", fz_rn, 3, " LAST", fz_rlast, 3, 0, 0, 0);    /* stops: R >= 20 */
         dg_line(9, "SV", fz_vn, 3, " LAST", fz_vlast, 3, 0, 0, 0);    /* stops: V >= 50 */
 #endif
-        dg_line(10, "U", fz_sn[0], 2, "/", fz_sn[1], 2, " L", fz_sn[2], 5);
-        dg_line(11, "W", fz_sn[3], 2, " F", fz_sn[4], 2, " C", fz_sn[5], 5);
-        dg_line(12, "PF", fz_pf, 3, " UM", fz_umiss, 3, " LE", fz_lempty, 3);
+#endif
+        }
+#ifdef U2_FREEZE
+        else
+            fz_page2();
 #endif
         present();
         shown++;
@@ -482,6 +592,15 @@ static int dg_report(u32 steps70, int e)
     if (t < 420)
         return 0;
     shown = 0;
+#ifdef U2_FREEZE
+    page ^= 1;                          /* page 1, page 2, (U2_FZD halted: again) */
+    if (page)
+        return 0;
+#ifdef U2_FZD
+    if (fz_halt)
+        return 0;
+#endif
+#endif
     return 1;
 }
 #endif
@@ -612,8 +731,6 @@ static int loop_round(void)
         }
         fz_last = now;
         fz_lines_check();
-        fz_pf += fz_probe();
-        u32 fbctl = MARS_VDP_FBCTL;
         u32 s0 = fz_sig();
         /* the scene this frame draws: the camera and every shown
          * object's matrix; a frame of the same scene as the last may
@@ -635,19 +752,32 @@ static int loop_round(void)
         draw_frame();
         drew = 1;
 #ifdef U2_FREEZE
-        if (moved && fz_sig() == s0) {
+        int same = fz_sig() == s0;
+        fz_fr f;
+        f.rec = visu_fz_rec;
+        f.um = visu_fz_um;
+        f.us = visu_fz_us;
+        f.wr = visu_fz_wr;
+        f.d0 = visu_fz_d0;
+        f.pf = fz_probe(&f.fb);
+        if (moved)
+            fz_add(same ? FZ_Z : FZ_N, &f);
+        if (moved && !same && fz_have_first && !fz_have_back) {
+            fz_back = f;                /* the drawing came back */
+            fz_have_back = 1;
+#ifdef U2_FZD
+            fz_halt = 1;
+#endif
+        }
+        if (moved && same) {
             fz_same++;
-            if (visu_fz_um + visu_fz_us < 25)       /* UNITS (visu.c) */
-                fz_umiss++;
-            if (!visu_fz_lw)
-                fz_lempty++;
+            if (!fz_run)
+                fz_cand = f;            /* a run's first frame */
             if (fz_run + 1 == FZ_R_STOP) {  /* once a run */
-                fz_sn[0] = visu_fz_um;
-                fz_sn[1] = visu_fz_us;
-                fz_sn[2] = visu_fz_lw;
-                fz_sn[3] = visu_fz_w;
-                fz_sn[4] = visu_fz_from & 0xFFFF;
-                fz_sn[5] = fbctl;
+                if (!fz_have_first) {
+                    fz_first = fz_cand;
+                    fz_have_first = 1;
+                }
                 fz_rn++;
 #ifdef U2_LOOP
                 fz_rlast = u2_loops + 1;

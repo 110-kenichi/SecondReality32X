@@ -38,9 +38,10 @@ u32 visu_prof_redo;             /* frames drawn again (a list full) */
 #ifdef U2_FLASH
 u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder, visu_dg_redo;
 #ifdef U2_FREEZE
-/* the last frame's fill job: units the master / the slave did, list words,
- * the master's first unit not taken (SPLIT), split_from as read after it */
-u32 visu_fz_um, visu_fz_us, visu_fz_lw, visu_fz_w, visu_fz_from;
+/* the last frame (user instruction 2026-12-09, fzd): fill units the
+ * master / the slave did, polygon records in both lists, pixels the fill
+ * wrote (both), VDIV calls with divisor 0 (both) */
+u32 visu_fz_um, visu_fz_us, visu_fz_rec, visu_fz_wr, visu_fz_d0;
 #endif
 #endif
 
@@ -78,6 +79,9 @@ typedef struct {
     u16 *l0, *lp, *lend;
     int seq;                    /* the master alone: flush when full */
     int ovf;                    /* the list was full: the frame again, seq */
+#ifdef U2_FREEZE
+    u32 fz_rec, fz_d0;          /* records added, VDIV by 0 (this frame) */
+#endif
     void *uw;                   /* unit_work: this SH2's fill tables */
     int omin, omax;
     u32 xf, nobj;               /* PART_PROF */
@@ -116,6 +120,12 @@ static inline s32 div64(s64 n, s32 d)
     *(volatile s32 *)0xFFFFFF14 = (s32)n;
     return *(volatile s32 *)0xFFFFFF14;
 }
+
+#ifdef U2_FREEZE
+#define FZ_D0(x, d) do { if (!(d)) (x)->fz_d0++; } while (0)
+#else
+#define FZ_D0(x, d) do { } while (0)
+#endif
 
 static inline u16 be16(const u8 *p) { return (u16)(p[0] << 8 | p[1]); }
 
@@ -452,7 +462,11 @@ CALC2:;
         s16 bp = (s16)(lim - cx);
         s16 diff = (s16)(axo - dxo);
         s16 den = (s16)(bxc - cx);
-        s16 mult = den ? (s16)VDIV((s32)bp * 16384, den) : 0;
+        s16 mult = 0;
+        if (den) {
+            FZ_D0(x, den);
+            mult = (s16)VDIV((s32)bp * 16384, den);
+        }
         s16 res = (s16)((u16)(((s32)diff * mult) >> 14) + (u16)o0);
         if (!((s16)d[8 + 2 * (di - 1) + o] == res && (s16)d[8 + 2 * (di - 1) + c] == lim)) {
             d[8 + 2 * di + o] = (u16)res;
@@ -653,6 +667,7 @@ typedef struct {
     u32 f_tot, f_wr;            /* U2_DIAG: FRT ticks of units, writes */
     u32 dg_inorder, dg_busy;    /* U2_FLASH: units done in order; in a unit */
     u32 dg_units;               /* U2_FREEZE: fill units done this frame */
+    u32 fz_wr;                  /* U2_FREEZE: pixels written this frame */
 } unit_work;
 
 /* flat span [a, b] (drawfill_nrm :121-176, a <= b): bytes to a 4-byte
@@ -771,7 +786,13 @@ static HOTFILL void row_grd(volatile u8 *row, s16 l, s16 r, u16 lc, u16 rc, int 
  * is full (w->ovf) */
 #define WT0 do { } while (0)
 #define WT1 do { } while (0)
+#ifdef U2_FREEZE
+#define FZ_WR(w, n) ((w)->fz_wr += (u32)(n))
+#else
+#define FZ_WR(w, n) do { } while (0)
+#endif
 #define SPAN_OUT(xa, xb) do { \
+    FZ_WR(w, (xb) - (xa) + 1); \
     WT0; \
     if (grd) \
         row_grd(row, l, rr, lcv, rcv, (xa), (xb)); \
@@ -997,12 +1018,14 @@ static HOTFILL void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
 
 /* the pixels left of row y (none drawn: all) from the background or the
  * clear colour */
-static HOTFILL void gaps_row(volatile u8 *row, int y, const cov_row *cv)
+static HOTFILL void gaps_row(volatile u8 *row, int y, const cov_row *cv, unit_work *w)
 {
     int xx = 0;
+    (void)w;
     for (int i = 0; i <= (cv ? cv->n : 0); i++) {
         int s = cv && i < cv->n ? cv->s[i] : 320;
         if (s > xx) {
+            FZ_WR(w, s - xx);
             if (job_bg)
                 span_copy(row, job_bg + y * 320, xx, s - 1);
             else
@@ -1058,7 +1081,7 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
             if (gaps) {
                 WT0;
                 for (int i = 0; i < UNIT_ROWS; i++)
-                    gaps_row(visu_fb + (b0 + i) * 320, b0 + i, &w->cov[i]);
+                    gaps_row(visu_fb + (b0 + i) * 320, b0 + i, &w->cov[i], w);
                 WT1;
             }
 #ifdef U2_DIAG
@@ -1075,7 +1098,7 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
     if (gaps) {
         WT0;
         for (int i = 0; i < UNIT_ROWS; i++)
-            gaps_row(visu_fb + (b0 + i) * 320, b0 + i, 0);
+            gaps_row(visu_fb + (b0 + i) * 320, b0 + i, 0, w);
         WT1;
     }
     for (int c = 0; c < 2; c++) {
@@ -1098,6 +1121,9 @@ static void ctx_reset(vctx *x)
 {
     x->lp = x->l0;
     x->ovf = 0;
+#ifdef U2_FREEZE
+    x->fz_rec = x->fz_d0 = 0;
+#endif
     for (int u = 0; u < UNITS; u++)
         x->head[u] = x->tail[u] = x->oh[u] = NOLINK;
     x->omin = UNITS;
@@ -1183,9 +1209,8 @@ static void fill_lists(vctx *c0, vctx *c1)
     u32 w = SPLIT(0, 0, UNITS, f(u, 0), );
     SPLIT_REST(w, UNITS, f(u, 0));
 #ifdef U2_FREEZE
-    visu_fz_w = w;
-    visu_fz_from = SPLIT_CT(split_from);
-    visu_fz_lw = (u32)(c0->lp - c0->l0) + (c1 ? (u32)(c1->lp - c1->l0) : 0);
+    visu_fz_rec = c0->fz_rec + (c1 ? c1->fz_rec : 0);
+    visu_fz_d0 = c0->fz_d0 + (c1 ? c1->fz_d0 : 0);
 #endif
 #ifdef PART_PROF
     visu_prof_units += w < UNITS ? UNITS - SPLIT_NUM(SPLIT_CT(split_from)) : 0;
@@ -1204,6 +1229,9 @@ static void fill_lists(vctx *c0, vctx *c1)
 /* draw_polylist's fill call: the clipped polygon P into x's list */
 static HOTF void list_add(vctx *x, const u16 *P)
 {
+#ifdef U2_FREEZE
+    x->fz_rec++;
+#endif
     int n = P[P_SIDES];
     int grd = (P[P_FLAGS] & F_GOURAUD) != 0;
     /* uppermost vertex (the first of the lowest Y), lowest Y (:162-179) */
@@ -1275,9 +1303,12 @@ static HOTF void list_add(vctx *x, const u16 *P)
         s32 sl = 0;
         s16 g = 0;
         if (h) {
+            FZ_D0(x, h);
             sl = VDIV(((u32)(s16)P[P_X(lo)] - (u32)(s16)P[P_X(up)]) << 16, h);
-            if (grd)
+            if (grd) {
+                FZ_D0(x, h);
                 g = (s16)VDIV((s16)(P[P_GR(lo)] - P[P_GR(up)]), h);
+            }
         }
         q[2 * k] = (u16)((u32)sl >> 16);
         q[2 * k + 1] = (u16)sl;
@@ -1409,7 +1440,10 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     vctx *m = ctx[0], *s = ctx[1];
 #ifdef U2_FREEZE
     for (int c = 0; c < 2; c++)
+    {
         *(volatile u32 *)CACHE_THROUGH(&((unit_work *)ctx[c]->uw)->dg_units) = 0;
+        *(volatile u32 *)CACHE_THROUGH(&((unit_work *)ctx[c]->uw)->fz_wr) = 0;
+    }
 #endif
     job_bg = bg;
     job_clear = clear ? (u32)c + 1 : 0;
@@ -1510,6 +1544,8 @@ void visu_dg_sample(void)
 #ifdef U2_FREEZE
     visu_fz_um = *(volatile u32 *)CACHE_THROUGH(&m->dg_units);
     visu_fz_us = *(volatile u32 *)CACHE_THROUGH(&s->dg_units);
+    visu_fz_wr = *(volatile u32 *)CACHE_THROUGH(&m->fz_wr) +
+                 *(volatile u32 *)CACHE_THROUGH(&s->fz_wr);
 #endif
 }
 #endif
