@@ -81,6 +81,7 @@ make B=build/p18flash DEFS="-DSTART_PART=18 -DPART_PROF -DU2_FLASH" -j8  # U2E �
 - 配布 (GitHub Releases): 新しい `B=` (例 `build/rel`) で通常 ROM をビルドし、`sr32x.32x`、`LICENSE`、
   `docs/dist/readme.txt` (名前は readme.txt) を zip にして `gh release create`。
   v0.9.0 (2026-12-09、41ce58d、ROM の SHA-256 709c1c60…811a)。
+  v0.9.1 (2026-12-09、e6812f0、ROM の SHA-256 4293df4c…e99f)。
 
 ## 4. 実機の計測 (`-DPART_PROF`)
 
