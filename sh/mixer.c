@@ -309,6 +309,23 @@ void mixer_dma_irq(void)
     SH2_DMA_CHCR1 = 0;                      /* (d32xr marshw.c:1130) */
 
     playing_buf = (playing_buf + 1) % NBUF;
+#ifdef SND_DIAG
+    /* 2026-12-09 hardware recordings: at some buffer starts (every 2.5
+     * buffers on average, with 368 and with 736) the output jumps ahead
+     * by about 2.5 samples (1.5..3.3), i.e. samples are lost: up to the
+     * FIFO's 3. K counts the restarts that find the left FIFO full. */
+    if (MARS_PWM_LEFT & 0x8000)
+        sh->s_full_restart++;
+#endif
+#ifdef PWM_WAIT
+    /* test: start the next buffer only when the FIFO has room
+     * (at most about 200 FRT counts = 6 samples) */
+    {
+        u16 w0 = frt_read();
+        while ((MARS_PWM_LEFT & 0x8000) && (u16)(frt_read() - w0) < 200)
+            ;
+    }
+#endif
     dma_start(playing_buf);
 
     /* as heard: the position at the start of the buffer now playing */
