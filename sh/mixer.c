@@ -398,7 +398,6 @@ void mixer_cmd_irq(void)
  * the largest step MUSIC0 uses: 0xA2644 at order 72 row 0, from
  * tools/host_render.c). The cache is purged before each run, as after the
  * slave has been drawing. Shown on the measurement screen. */
-#define SH2_CCR (*(volatile u8 *)0xFFFFFE92)   /* sh/start.s CacheControl */
 static const u32 bench_step[BENCH_STEPS] = { 0x10000, 0x20000, 0x40000, 0xA0000 };
 
 static void rom_bench(void)
@@ -415,7 +414,7 @@ static void rom_bench(void)
             v.step = bench_step[i];
             v.data = (const s8 *)(ROM_SH2 + DATA_BASE);
             ct_step = through ? 0 : ~0u;
-            SH2_CCR = 0x11;                 /* purge, cache on */
+            cache_purge();                  /* sh/hw.h */
             u16 t0 = frt_read();
             mix_voice(&v, acc[0], BUF_SAMPLES);
             t[through] = (u16)(frt_read() - t0);

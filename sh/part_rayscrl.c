@@ -302,7 +302,10 @@ RAMCODE void rayscrl_slave(u32 kind, u32 a, const void *b, u32 seq)
         s_chg = wl[1].n - n0;
 #endif
     } else if (kind == JOB_RAY_REPLAY) {
-        u32 n0 = a & 0xFFFF, n1 = a >> 16, ss = rep_sss;
+        /* rep_sss: written by the master before each replay; read past
+         * the cache (2026-12-09, user instruction: a value the master
+         * writes, read at the job's entry, as U2's job_kind) */
+        u32 n0 = a & 0xFFFF, n1 = a >> 16, ss = CT(rep_sss);
         const u8 *cur = (const u8 *)b;
         SPLIT(1, tag, replay_units(n0, n1), replay_unit(u, n0, n1, ss, cur), );
     } else if (kind == JOB_RAY_MARK) {

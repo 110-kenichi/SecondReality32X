@@ -13,7 +13,6 @@
 #include "demo.h"
 #include "visu.h"
 
-#define SH2_CCR (*(volatile u8 *)0xFFFFFE92)   /* sh/start.s CacheControl */
 
 #ifdef PWM_WATCH
 /* User instruction 2026-12-09: watch the PWM FIFO's empty flag in the
@@ -87,7 +86,7 @@ void s_main(void)
             u32 m0 = mixer_ticks_sum;
             u16 t0 = frt_read();
             if (kind == JOB_PURGE)
-                SH2_CCR = 0x11;             /* purge, cache on (start.s) */
+                cache_purge();              /* sh/hw.h */
             else if (kind == JOB_MNT_SCR || kind == JOB_MNT_REPLAY ||
                      kind == JOB_MNT_MARK)
                 mntscrl_slave(kind, a, b, j);

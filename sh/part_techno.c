@@ -594,7 +594,11 @@ void techno_slave(u32 kind, u32 a, const void *b, u32 seq)
     (void)kind; (void)b;
     u32 tag = SPLIT_SLAVE_TAG(seq);
     cache_purge();
-    void (*fn)(u32) = a == 1 ? koe_unit_p : doit_unit_p;
+    /* set once at the part's start, read past the cache (the parts'
+     * statics share addresses; 2026-12-09 user instruction) */
+    void (*fn)(u32) = a == 1
+        ? *(void (*volatile *)(u32))CACHE_THROUGH(&koe_unit_p)
+        : *(void (*volatile *)(u32))CACHE_THROUGH(&doit_unit_p);
     u32 n = UNITS;
 #ifdef TECHNO_DIAG
     u16 ts0 = frt_read();

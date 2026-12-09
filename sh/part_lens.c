@@ -361,8 +361,12 @@ static RAMCODE void rot_row(u32 r)
 
 static u32 job_units(u32 j)
 {
-    return j == J_WIPE ? WIPE_UNITS : j == J_RESTORE ? (u32)(lenshig + 1) / 2
-         : j == J_LENS ? (u32)lenshig / 2 : ZOOMYW;
+    /* lenshig: set once at the part's start, read past the cache (the
+     * parts' statics share addresses: the slave's cache may hold the part
+     * before's; 2026-12-09 user instruction) */
+    int h = *(volatile int *)CACHE_THROUGH(&lenshig);
+    return j == J_WIPE ? WIPE_UNITS : j == J_RESTORE ? (u32)(h + 1) / 2
+         : j == J_LENS ? (u32)h / 2 : ZOOMYW;
 }
 
 static void (*const job_fn[4])(u32) = {
