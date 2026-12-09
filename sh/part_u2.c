@@ -122,6 +122,7 @@ static void dg_lines(int i);
  * measurement): after U2A's report, MUSIC0 from order 11 again and U2A
  * again; the counts add up over the rounds (not cleared) */
 static u32 u2_loops;
+static int u2_restarted;
 #endif
 #ifdef U2_FREEZE
 /* U2_FREEZE (with U2_FLASH; 2026-12-09 user report: in U2A the picture
@@ -433,7 +434,7 @@ static int dg_report(u32 steps70, int e)
         video_set_border(0);
         video_set_palette(pal, 0, 3);
 #ifdef U2_LOOP
-        dg_line(0, e ? "E" : "A", 0, 0, " LOOP", u2_loops, 3, 0, 0, 0);
+        dg_line(0, e ? "E" : "A", 0, 0, " LOOP", u2_loops + 1, 3, 0, 0, 0);   /* this round */
 #else
         dg_line(0, e ? "E" : "A", 0, 0, 0, 0, 0, 0, 0, 0);
 #endif
@@ -785,9 +786,16 @@ int u2a_frame(u32 steps70)
     default:
 #if defined(U2_FLASH) && !defined(PART_PROF)
 #ifdef U2_LOOP
+        /* the music back to U2A's start as the report begins (MUSIC0
+         * order 11; U2A draws from row 47, U2A.C:229-240), so its wait
+         * runs under the report */
+        if (!u2_restarted) {
+            u2_restarted = 1;
+            demo_music(0, 11);
+        }
         if (dg_report(steps70, 0)) {
             u2_loops++;
-            demo_music(0, 11);              /* MUSIC0, U2A's order */
+            u2_restarted = 0;
             u2a_init();
             phase = A_WAIT;
         }
