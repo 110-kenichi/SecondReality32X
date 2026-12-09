@@ -264,6 +264,8 @@ ALKU、LNS&ZOOM、PLZPART、RAYSCRL、3DSINFLD、JPLOGO、CRED、TECHNO、U2 の
    unit_work に写す」形に (visu.c job_snap、unit_p は (u, unit_work*))。比較用の計測版:
    `build/p1prof` / `build/p18prof` (新しい直し)、`build/p1prof_old` / `build/p18prof_old`
    (`-DU2_NO_JOB_ARG`、直しなし。cache_purge の直しは両方に入っている)。
+   cache_purge の直しだけで止まりが消えるかの確認用: `build/fzp` (再現した base_fzd = 34acd7a
+   に、新しい cache_purge (sh/hw.h) だけを当てたもの。tools/diag/fzp-on-34acd7a.patch)。
    他パートのスレーブ入口でマスターが書いた静的変数をキャッシュ経由で読んでいた箇所も
    cache-through に: RAYSCRL rep_sss (毎リプレイ書かれる)、LNS&ZOOM lenshig、TECHNO
    koe_unit_p / doit_unit_p (パート開始時に 1 回。パートの静的変数は全パートで同じアドレス)。

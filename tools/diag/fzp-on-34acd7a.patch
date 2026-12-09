@@ -1,0 +1,43 @@
+diff --git a/sh/hw.h b/sh/hw.h
+index 8d0a535..a733abd 100644
+--- a/sh/hw.h
++++ b/sh/hw.h
+@@ -26,12 +26,34 @@ typedef signed long s32;
+  * written into .rodata (ROM) even when it is not const. */
+ #define RAMDATA            __attribute__((section(".data.ramdata")))
+ #define ROM_SH2_BASE       0x02000000UL     /* cartridge ROM, cached */
+-/* Drop every line of this CPU's cache (CCR: CP purge, CE on, as sh/start.s
+- * CacheControl 0x11). The cache is write-through, so nothing is lost; the
+- * next reads come from memory (what the other SH2 wrote). */
++/* Drop every line of this CPU's cache. The cache is write-through, so
++ * nothing is lost; the next reads come from memory (what the other SH2
++ * wrote). The steps (user instruction 2026-12-09; SH7604 Hardware Manual
++ * ADE-602-085C Rev. 4.0):
++ *  - 8.4.6 Cache Initialization (p. 224): with the cache enabled, reads
++ *    go on from the cache during the CCR write; "To do a proper purge,
++ *    write 0 to CCR's CE bit, then disable the cache and purge."
++ *  - Figure 8.12 (p. 226): CE off, then CP, then CE on.
++ *  - Section 3 frequency modification sample (p. 57): CE off, a dummy
++ *    read of CCR, then CP.
++ *  - 8.2 (p. 214-215): CP reads 0, back to 0 when the purge is done.
++ * So: CE off, read back, CP (cache still off), read back, CE on, read
++ * back; the other CCR bits as they were (TW, OD, ID, way bits). A
++ * compiler memory barrier before and after: no load or store moved across
++ * the purge. (Before 2026-12-09: one write of 0x11, purge with the cache
++ * on; U2A's stop, sh/visu.c, came after such a purge.) */
++#define SH2_CCR_REG (*(volatile u8 *)0xFFFFFE92)
+ static inline void cache_purge(void)
+ {
+-    *(volatile u8 *)0xFFFFFE92 = 0x11;
++    __asm__ volatile ("" ::: "memory");
++    u8 v = SH2_CCR_REG & (u8)~0x11;     /* CE and CP off, the rest kept */
++    SH2_CCR_REG = v;                    /* cache off */
++    (void)SH2_CCR_REG;
++    SH2_CCR_REG = v | 0x10;             /* purge (CP), cache still off */
++    (void)SH2_CCR_REG;
++    SH2_CCR_REG = v | 0x01;             /* cache on (CE) */
++    (void)SH2_CCR_REG;
++    __asm__ volatile ("" ::: "memory");
+ }
+ 
+ #define MARS_REG16(off)    (*(volatile u16 *)(0x20004000 + (off)))
