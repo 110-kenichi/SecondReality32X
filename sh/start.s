@@ -630,16 +630,18 @@ slav_v_irq:
 		nop
 		nop
 
-		! handle V IRQ
-
+		! handle V IRQ: _slave_vbl (sh/slave.c; the slave's V interrupt is
+		! enabled only by the PWM_WATCH measurement build)
 		mov.l   @r15+,r1
-		mov.l   @r15+,r0
-		rte
+		mov.l   svi_handler,r0
+		bra     slav_call_c
 		nop
 
 		.align  2
 svi_mars_adapter:
 		.long   0x20004000
+svi_handler:
+		.long   _slave_vbl
 
 slav_h_irq:
 		mov.l   r1,@-r15

@@ -200,6 +200,14 @@ void demo_dac_upload(void)
 void demo_snd_line(char *q)
 {
     volatile shared_block *sh = SHARED;
+#ifdef PWM_WATCH
+    q = text_str(q, "N"); q = text_udec(q, sh->s_pw_n, 1);
+    q = text_str(q, " T"); q = text_udec(q, sh->s_pw_tmin, 1);
+    q = text_str(q, "-"); q = text_udec(q, sh->s_pw_tmax, 1);
+    q = text_str(q, " D"); q = text_udec(q, sh->s_pw_dmin, 1);
+    q = text_str(q, "-"); q = text_udec(q, sh->s_pw_dmax, 1);
+    return;
+#endif
     u32 p = sh->s_ev_pos;
     q = text_str(q, "G"); q = text_udec(q, sh->s_stale, 1);
     q = text_str(q, " E"); q = text_udec(q, sh->s_fifo_empty, 1);

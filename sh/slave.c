@@ -15,6 +15,38 @@
 
 #define SH2_CCR (*(volatile u8 *)0xFFFFFE92)   /* sh/start.s CacheControl */
 
+#ifdef PWM_WATCH
+/* User instruction 2026-12-09: watch the PWM FIFO's empty flag in the
+ * slave's free time; count the times it went empty, the FRT counts since
+ * the VBlank then (min / max; 1 frame = about 12000, phi / 32) and the
+ * DMA's remaining transfers (min / max). */
+static volatile u16 vbl_frt;
+static u8 was_empty;
+
+static void pwm_watch(void)
+{
+    volatile shared_block *sh = SHARED;
+    int empty = (MARS_PWM_LEFT & 0x4000) != 0;
+    if (empty && !was_empty) {
+        u32 dt = (u16)(frt_read() - vbl_frt);
+        u32 rem = SH2_DMA_TCR1;
+        if (!sh->s_pw_n || dt < sh->s_pw_tmin) sh->s_pw_tmin = dt;
+        if (!sh->s_pw_n || dt > sh->s_pw_tmax) sh->s_pw_tmax = dt;
+        if (!sh->s_pw_n || rem < sh->s_pw_dmin) sh->s_pw_dmin = rem;
+        if (!sh->s_pw_n || rem > sh->s_pw_dmax) sh->s_pw_dmax = rem;
+        sh->s_pw_n++;
+    }
+    was_empty = (u8)empty;
+}
+#endif
+
+void slave_vbl(void)                    /* sh/start.s slav_v_irq */
+{
+#ifdef PWM_WATCH
+    vbl_frt = frt_read();
+#endif
+}
+
 void s_main(void)
 {
     volatile shared_block *sh = SHARED;
@@ -23,7 +55,13 @@ void s_main(void)
     frt_init();
     mixer_init();
     u32 last_job = 0;
+#ifdef PWM_WATCH
+    MARS_INTMASK_LO |= MARS_INT_V;          /* the slave's VBlank: vbl_frt */
+#endif
     for (;;) {
+#ifdef PWM_WATCH
+        pwm_watch();
+#endif
         u32 f, j = sh->m_job;
         if (j != last_job) {                /* a part's job (sh/job.h) */
             u32 kind = sh->m_job_kind, a = sh->m_job_a;
