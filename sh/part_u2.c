@@ -135,6 +135,11 @@ static int u2_restarted;
 static u32 fz_same, fz_run, fz_runmax, fz_runat, fz_lt, fz_vmax, fz_last;
 static u32 fz_prev_scene;
 static u32 fz_rloop, fz_vloop;           /* U2_LOOP: round of the R / V maximum */
+/* user instruction 2026-12-09: the stops (a run of 20 or more unchanged
+ * frames, a gap of 50 or more VBlanks), how many and the last round */
+#define FZ_R_STOP 20
+#define FZ_V_STOP 50
+static u32 fz_rn, fz_rlast, fz_vn, fz_vlast;
 static u32 fz_sig(void)
 {
     u32 s = 0;                          /* every 4th row, whole */
@@ -445,6 +450,8 @@ static int dg_report(u32 steps70, int e)
         dg_line(6, "T", fz_lt, 3, " V", fz_vmax, 3, 0, 0, 0);
 #ifdef U2_LOOP
         dg_line(7, "RL", fz_rloop, 3, " VL", fz_vloop, 3, 0, 0, 0);    /* their rounds */
+        dg_line(8, "SR", fz_rn, 3, " LAST", fz_rlast, 3, 0, 0, 0);    /* stops: R >= 20 */
+        dg_line(9, "SV", fz_vn, 3, " LAST", fz_vlast, 3, 0, 0, 0);    /* stops: V >= 50 */
 #endif
 #endif
         present();
@@ -571,6 +578,12 @@ static int loop_round(void)
 #endif
 #ifdef U2_FREEZE
         u32 now = g_vbl.count;
+        if (fz_last && now - fz_last >= FZ_V_STOP) {
+            fz_vn++;
+#ifdef U2_LOOP
+            fz_vlast = u2_loops + 1;
+#endif
+        }
         if (fz_last && now - fz_last > fz_vmax) {
             fz_vmax = now - fz_last;
 #ifdef U2_LOOP
@@ -602,6 +615,12 @@ static int loop_round(void)
 #ifdef U2_FREEZE
         if (moved && fz_sig() == s0) {
             fz_same++;
+            if (fz_run + 1 == FZ_R_STOP) {  /* once a run */
+                fz_rn++;
+#ifdef U2_LOOP
+                fz_rlast = u2_loops + 1;
+#endif
+            }
             if (++fz_run > fz_runmax) {
                 fz_runmax = fz_run;
                 fz_runat = (u32)currframe / 2;
