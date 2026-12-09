@@ -117,6 +117,37 @@ static void dg_line(int i, const char *a, u32 va, int na, const char *b,
 static void dg_update(void);
 static void dg_lines(int i);
 #endif
+#ifdef U2_FREEZE
+/* U2_FREEZE (with U2_FLASH; 2026-12-09 user report: in U2A the picture
+ * stopped for about 1 s, the two buffers shown in turn, then went on; at
+ * random places, not every run): per drawn frame, a signature of 64 longs
+ * of the back buffer before and after the drawing (Z: the same = the
+ * drawing changed nothing; the longest run of such frames and its stream
+ * frame), the back buffer's line table against the usual one (T), the
+ * most VBlanks between two drawn frames (V). */
+static u32 fz_same, fz_run, fz_runmax, fz_runat, fz_lt, fz_vmax, fz_last;
+static u32 fz_sig(void)
+{
+    u32 s = 0;
+    for (int k = 0; k < 64; k++) {
+        int y = 3 + (k * 37) % (IMG_H - 6), x = ((k * 53) % (IMG_W / 4)) * 4;
+        s = s * 31 + *(volatile u32 *)(IMG_LINE(y) + x);
+    }
+    return s;
+}
+static void fz_lines_check(void)
+{
+    volatile u16 *fb = MARS_FRAMEBUFFER;
+    for (int i = 0; i < DISP_H; i++) {
+        int y = i - IMG_TOP;
+        u32 byte = (y >= 0 && y < IMG_H) ? IMG_BYTE + (u32)y * IMG_W : BLACK_BYTE;
+        if (fb[i] != (u16)(byte >> 1)) {
+            fz_lt++;
+            return;
+        }
+    }
+}
+#endif
 #define fpal (W->fpal)
 #define camobject (W->camobject)
 #define cam (W->cam)
@@ -395,6 +426,10 @@ static int dg_report(u32 steps70, int e)
         video_set_palette(pal, 0, 3);
         dg_line(0, e ? "E" : "A", 0, 0, 0, 0, 0, 0, 0, 0);
         dg_lines(1);
+#ifdef U2_FREEZE
+        dg_line(5, "Z", fz_same, 4, " R", fz_runmax, 3, "/", fz_runat, 4);
+        dg_line(6, "T", fz_lt, 3, " V", fz_vmax, 3, 0, 0, 0);
+#endif
         present();
         shown++;
         return 0;
@@ -517,8 +552,27 @@ static int loop_round(void)
 #ifdef PART_PROF
         u32 v0, p0 = vbl_ticks32(&v0);
 #endif
+#ifdef U2_FREEZE
+        u32 now = g_vbl.count;
+        if (fz_last && now - fz_last > fz_vmax)
+            fz_vmax = now - fz_last;
+        fz_last = now;
+        fz_lines_check();
+        u32 s0 = fz_sig();
+#endif
         draw_frame();
         drew = 1;
+#ifdef U2_FREEZE
+        if (fz_sig() == s0) {
+            fz_same++;
+            if (++fz_run > fz_runmax) {
+                fz_runmax = fz_run;
+                fz_runat = (u32)currframe / 2;
+            }
+        } else {
+            fz_run = 0;
+        }
+#endif
 #ifdef PART_PROF
         u32 v1;
         prof_r = vbl_ticks32(&v1) - p0;
