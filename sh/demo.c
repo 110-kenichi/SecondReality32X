@@ -205,6 +205,7 @@ void demo_snd_line(char *q)
     q = text_str(q, " E"); q = text_udec(q, sh->s_fifo_empty, 1);
     q = text_str(q, " F"); q = text_udec(q, sh->s_mix_late, 1);
     q = text_str(q, " U"); q = text_udec(q, sh->s_underruns, 1);
+    q = text_str(q, " X"); q = text_udec(q, sh->s_ct_bad, 1);
     q = text_str(q, " P"); q = text_udec(q, p >> 16, 1);
     q = text_str(q, "."); q = text_udec(q, (p >> 8) & 0xFF, 2);
 }

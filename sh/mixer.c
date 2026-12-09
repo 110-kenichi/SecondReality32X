@@ -203,6 +203,19 @@ static void mix_upto(u32 lim)
         }
         if (n)
             mix_seg(vc, acc[0], acc[1], mix_done, n, &mixed_voices);
+#ifdef SND_DIAG
+        /* the bytes the playing voices read next, through both aliases */
+        for (int i = 0; i < 8; i++) {
+            voice *v = &vc[i];
+            if (!v->active || v->ended || !v->data)
+                continue;
+            const s8 *c = v->data + (v->pos >> 16);
+            const volatile s8 *t = (const volatile s8 *)CACHE_THROUGH(c);
+            for (int k = 0; k < 4; k++)
+                if (c[k] != t[k])
+                    sh->s_ct_bad++;
+        }
+#endif
         mix_done += n;
         if (tick_left)
             tick_left -= n;
@@ -405,6 +418,9 @@ static void rom_bench(void)
         }
         break;
     }
+#ifdef CT_OFF
+    ct_step = ~0u;                          /* test: every voice cached */
+#endif
     sh->s_ct_step = ct_step;
 }
 
