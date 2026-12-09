@@ -66,7 +66,7 @@ typedef struct {
     u32 s_fifo_empty;       /* DMA interrupts that found the left PWM FIFO
                                empty (the output held a sample) */
     u32 s_ev_pos;           /* s_ord_row of the last stale / empty event */
-    u32 s_pw_n, s_pw_tmin, s_pw_tmax, s_pw_dmin, s_pw_dmax;  /* PWM_WATCH */
+    u32 s_pw_n, s_pw_l, s_pw_w, s_pw_tmin, s_pw_tmax, s_pw_dmin, s_pw_dmax;  /* PWM_WATCH */
     u32 s_ct_bad;           /* sample bytes that read differently through the
                                cached and the cache-through ROM alias */
     u32 s_pad[16 - 14];

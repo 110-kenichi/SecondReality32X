@@ -21,22 +21,39 @@
  * the VBlank then (min / max; 1 frame = about 12000, phi / 32) and the
  * DMA's remaining transfers (min / max). */
 static volatile u16 vbl_frt;
-static u8 was_empty;
+static volatile u8 vbl_seen;            /* no T before the first VBlank */
+
+/* 2026-12-09 hardware, first version: N over 100 a second, D 1..367, T
+ * up to 65527 (empties before the first VBlank). An empty flag seen
+ * between the PWM taking a sample and the DMA's next write lasts a few
+ * cycles; a FIFO that is really out of samples stays empty for a sample
+ * period (1044 SH2 clocks = 32.6 FRT counts at phi / 32). So each empty
+ * is timed until the flag clears (at most 4000 counts): N all, L those of
+ * 32 counts or more, W the longest; T and D are of the L ones. */
+#define PW_LONG 32
 
 static void pwm_watch(void)
 {
     volatile shared_block *sh = SHARED;
-    int empty = (MARS_PWM_LEFT & 0x4000) != 0;
-    if (empty && !was_empty) {
-        u32 dt = (u16)(frt_read() - vbl_frt);
-        u32 rem = SH2_DMA_TCR1;
-        if (!sh->s_pw_n || dt < sh->s_pw_tmin) sh->s_pw_tmin = dt;
-        if (!sh->s_pw_n || dt > sh->s_pw_tmax) sh->s_pw_tmax = dt;
-        if (!sh->s_pw_n || rem < sh->s_pw_dmin) sh->s_pw_dmin = rem;
-        if (!sh->s_pw_n || rem > sh->s_pw_dmax) sh->s_pw_dmax = rem;
-        sh->s_pw_n++;
-    }
-    was_empty = (u8)empty;
+    if (!(MARS_PWM_LEFT & 0x4000))
+        return;
+    u16 t0 = frt_read();
+    u32 rem = SH2_DMA_TCR1;
+    u32 w;
+    do
+        w = (u16)(frt_read() - t0);
+    while ((MARS_PWM_LEFT & 0x4000) && w < 4000);
+    sh->s_pw_n++;
+    if (w > sh->s_pw_w)
+        sh->s_pw_w = w;
+    if (w < PW_LONG || !vbl_seen)
+        return;
+    u32 dt = (u16)(t0 - vbl_frt);
+    if (!sh->s_pw_l || dt < sh->s_pw_tmin) sh->s_pw_tmin = dt;
+    if (!sh->s_pw_l || dt > sh->s_pw_tmax) sh->s_pw_tmax = dt;
+    if (!sh->s_pw_l || rem < sh->s_pw_dmin) sh->s_pw_dmin = rem;
+    if (!sh->s_pw_l || rem > sh->s_pw_dmax) sh->s_pw_dmax = rem;
+    sh->s_pw_l++;
 }
 #endif
 
@@ -44,6 +61,7 @@ void slave_vbl(void)                    /* sh/start.s slav_v_irq */
 {
 #ifdef PWM_WATCH
     vbl_frt = frt_read();
+    vbl_seen = 1;
 #endif
 }
 
