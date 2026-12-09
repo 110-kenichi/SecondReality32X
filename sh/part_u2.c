@@ -153,6 +153,16 @@ static u32 fz_rn, fz_rlast, fz_vn, fz_vlast;
  * back. U2_FZD: after that frame, the report stays (photo). */
 extern u32 visu_fz_um, visu_fz_us, visu_fz_rec, visu_fz_wr, visu_fz_d0;
 extern u32 visu_fz_sj, visu_fz_jkc[2], visu_fz_jkm[2];
+#define FZ_JOB_N 11                     /* visu.c */
+extern u32 visu_fz_job[2][FZ_JOB_N];
+static u32 fz_jcur[2][FZ_JOB_N], fz_jcand[2][FZ_JOB_N], fz_jfirst[2][FZ_JOB_N],
+           fz_jnorm[2][FZ_JOB_N];
+static void fz_jcopy(u32 (*d)[FZ_JOB_N], u32 (*s)[FZ_JOB_N])
+{
+    for (int k = 0; k < 2; k++)
+        for (int i = 0; i < FZ_JOB_N; i++)
+            d[k][i] = s[k][i];
+}
 typedef struct { u32 rec, um, us, wr, pf, d0, fb; } fz_fr;
 enum { FZ_Z, FZ_N };
 static u32 fz_n[2], fz_srec[2], fz_sum[2], fz_sus[2], fz_swr[2], fz_spf[2], fz_sd0[2];
@@ -546,19 +556,55 @@ static void fz_page2(void)
     fz_frame_rows(9, "END", &fz_back, fz_have_back);
     (void)q;
 }
-/* page 3: the slave's U2 jobs (visu.c visu_slave) */
-static void fz_page3(void)
+/* pages 3 / 4: the hand-over values of the first stop's first frame /
+ * of the last normal frame before it; per job (G objects, F fill units)
+ * 4 rows: MT the master's tag, SQ / ST the slave's job number (low 16
+ * bits) and tag; L / H / F split_lo / hi / from as tag/number; K the
+ * slave's job_kind, O / U objects / units it did; D s_job_done, M m_job
+ * (low 16 bits). The last rows: the slave's U2 jobs, JKC / JKM job_kind
+ * (cached / cache-through) not the job's a, G / F */
+static char *fz_tn(char *q, const char *k, u32 v)
+{
+    q = fz_kv(q, k, v >> 16, 5);
+    return fz_kv(q, "/", v & 0xFFFF, 2);
+}
+static void fz_page_job(const char *h, u32 (*j)[FZ_JOB_N])
 {
     char buf[32], *q;
-#define FZ_CT(v) (*(volatile u32 *)CACHE_THROUGH(&(v)))
-    q = fz_kv(buf, "P3 SLAVE JOBS", FZ_CT(visu_fz_sj), 7);
+    q = text_str(buf, h);
     fz_txt(0, buf);
-    q = fz_kv(buf, "JKC G", FZ_CT(visu_fz_jkc[0]), 5);
-    q = fz_kv(q, " F", FZ_CT(visu_fz_jkc[1]), 5);
-    fz_txt(1, buf);
-    q = fz_kv(buf, "JKM G", FZ_CT(visu_fz_jkm[0]), 5);
-    q = fz_kv(q, " F", FZ_CT(visu_fz_jkm[1]), 5);
-    fz_txt(2, buf);
+    for (int k = 0; k < 2; k++) {
+        const u32 *r = j[k];
+        const char *g = k ? "F" : "G";
+        int y = 1 + k * 4;
+        q = text_str(buf, g);
+        q = fz_kv(q, " MT", r[0], 5);
+        q = fz_kv(q, " SQ", r[6] & 0xFFFF, 5);
+        q = fz_kv(q, " ST", r[7], 5);
+        fz_txt(y, buf);
+        q = text_str(buf, g);
+        q = fz_tn(q, " L", r[1]);
+        q = fz_tn(q, " H", r[2]);
+        fz_txt(y + 1, buf);
+        q = text_str(buf, g);
+        q = fz_tn(q, " F", r[3]);
+        q = fz_kv(q, " K", r[8], 1);
+        q = fz_kv(q, " O", r[9], 2);
+        q = fz_kv(q, " U", r[10], 2);
+        fz_txt(y + 2, buf);
+        q = text_str(buf, g);
+        q = fz_kv(q, " D", r[4] & 0xFFFF, 5);
+        q = fz_kv(q, " M", r[5] & 0xFFFF, 5);
+        fz_txt(y + 3, buf);
+    }
+#define FZ_CT(v) (*(volatile u32 *)CACHE_THROUGH(&(v)))
+    q = fz_kv(buf, "SJ", FZ_CT(visu_fz_sj), 7);
+    fz_txt(9, buf);
+    q = fz_kv(buf, "JKC", FZ_CT(visu_fz_jkc[0]), 3);
+    q = fz_kv(q, "/", FZ_CT(visu_fz_jkc[1]), 3);
+    q = fz_kv(q, " JKM", FZ_CT(visu_fz_jkm[0]), 3);
+    q = fz_kv(q, "/", FZ_CT(visu_fz_jkm[1]), 3);
+    fz_txt(10, buf);
 #undef FZ_CT
     (void)q;
 }
@@ -600,8 +646,10 @@ static int dg_report(u32 steps70, int e)
 #ifdef U2_FREEZE
         else if (page == 1)
             fz_page2();
+        else if (page == 2)
+            fz_page_job("P3 1ST STOP FRAME", fz_jfirst);
         else
-            fz_page3();
+            fz_page_job("P4 NORMAL FRAME", fz_jnorm);
 #endif
         present();
         shown++;
@@ -612,7 +660,7 @@ static int dg_report(u32 steps70, int e)
         return 0;
     shown = 0;
 #ifdef U2_FREEZE
-    page = page == 2 ? 0 : page + 1;    /* pages 1, 2, 3, (U2_FZD halted: again) */
+    page = page == 3 ? 0 : page + 1;    /* pages 1..4, (U2_FZD halted: again) */
     if (page)
         return 0;
 #ifdef U2_FZD
@@ -779,6 +827,9 @@ static int loop_round(void)
         f.wr = visu_fz_wr;
         f.d0 = visu_fz_d0;
         f.pf = fz_probe(&f.fb);
+        fz_jcopy(fz_jcur, visu_fz_job);
+        if (moved && !same && !fz_have_first)
+            fz_jcopy(fz_jnorm, fz_jcur);   /* the last normal frame before the stop */
         if (moved)
             fz_add(same ? FZ_Z : FZ_N, &f);
         if (moved && !same && fz_have_first && !fz_have_back) {
@@ -790,10 +841,13 @@ static int loop_round(void)
         }
         if (moved && same) {
             fz_same++;
-            if (!fz_run)
+            if (!fz_run) {
                 fz_cand = f;            /* a run's first frame */
+                fz_jcopy(fz_jcand, fz_jcur);
+            }
             if (fz_run + 1 == FZ_R_STOP) {  /* once a run */
                 if (!fz_have_first) {
+                    fz_jcopy(fz_jfirst, fz_jcand);
                     fz_first = fz_cand;
                     fz_have_first = 1;
                 }

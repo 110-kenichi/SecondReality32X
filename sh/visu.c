@@ -49,6 +49,34 @@ u32 visu_fz_um, visu_fz_us, visu_fz_rec, visu_fz_wr, visu_fz_d0;
  * shared block), the same with job_kind read cache-through; [0] the
  * objects job, [1] the fill job */
 u32 visu_fz_sj, visu_fz_jkc[2], visu_fz_jkm[2];
+/* user instruction 2026-12-09 (fzd, the hand-over values): per job, [0]
+ * objects, [1] fill units. The slave (cache-through, in SPLIT's FIN,
+ * before it reports split_from; index by the job's a): job number seq,
+ * its tag >> 16, job_kind as it read it, objects done, units done. The
+ * master, right after SPLIT_REST: split_tag >> 16, split_lo, split_hi,
+ * split_from, s_job_done, m_job, then the slave's 5 as they are then. */
+#define FZ_JOB_N 11
+u32 visu_fz_srec[2][5];
+u32 visu_fz_job[2][FZ_JOB_N];
+#include "shared.h"
+static void fz_job_master(int k)
+{
+    volatile shared_block *sh = SHARED;
+    u32 *r = visu_fz_job[k];
+    r[0] = split_tag >> 16;
+    r[1] = SPLIT_CT(split_lo);
+    r[2] = SPLIT_CT(split_hi);
+    r[3] = SPLIT_CT(split_from);
+    r[4] = sh->s_job_done;
+    r[5] = sh->m_job;
+    for (int i = 0; i < 5; i++)
+        r[6 + i] = *(volatile u32 *)CACHE_THROUGH(&visu_fz_srec[k][i]);
+}
+#define FZ_SREC(k, seq, tag, jk, nd) do {                               \
+    volatile u32 *q_ = (volatile u32 *)CACHE_THROUGH(visu_fz_srec[k]);  \
+    q_[0] = (seq); q_[1] = (tag) >> 16; q_[2] = (jk);                   \
+    q_[3] = (jk) ? (nd) : 0; q_[4] = (jk) ? 0 : (nd);                   \
+} while (0)
 #endif
 #endif
 
@@ -1216,6 +1244,7 @@ static void fill_lists(vctx *c0, vctx *c1)
     u32 w = SPLIT(0, 0, UNITS, f(u, 0), );
     SPLIT_REST(w, UNITS, f(u, 0));
 #ifdef U2_FREEZE
+    fz_job_master(1);
     visu_fz_rec = c0->fz_rec + (c1 ? c1->fz_rec : 0);
     visu_fz_d0 = c0->fz_d0 + (c1 ? c1->fz_d0 : 0);
 #endif
@@ -1445,6 +1474,18 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
 #ifdef U2_DIAG
     SH2_FRT_TCR = 0x01;                 /* the slave's FRT (sh/frt.h) */
 #endif
+#ifdef U2_FREEZE
+    u32 jk = job_kind, nd = 0;
+    int k = a ? 0 : 1;
+    if (jk) {
+        vctx *x = ctx[1];
+        SPLIT(1, tag, job_nobj, { nd++; if (!x->ovf) geo_unit(x, u, 1); },
+              FZ_SREC(k, seq, tag, jk, nd));
+    } else {
+        void (*f)(u32, u32) = unit_p;
+        SPLIT(1, tag, UNITS, { nd++; f(u, 1); }, FZ_SREC(k, seq, tag, jk, nd));
+    }
+#else
     if (job_kind) {
         vctx *x = ctx[1];
         SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), );
@@ -1452,6 +1493,7 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
         void (*f)(u32, u32) = unit_p;
         SPLIT(1, tag, UNITS, f(u, 1), );
     }
+#endif
 }
 
 void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
@@ -1489,6 +1531,9 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     split_post(JOB_U2, 1, 0, n);
     u32 w = SPLIT(0, 0, n, if (!m->ovf) geo_unit(m, u, 0), );
     SPLIT_REST(w, n, if (!m->ovf) geo_unit(m, u, 0));
+#ifdef U2_FREEZE
+    fz_job_master(0);
+#endif
     cache_purge();                      /* the slave's list */
 #ifdef PART_PROF
     visu_prof_geo = vbl_ticks32(0) - t0;
