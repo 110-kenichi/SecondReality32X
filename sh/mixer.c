@@ -39,8 +39,12 @@
 
 /* One buffer = 368 samples = 16.7 ms = 1.00 NTSC frame
  * (22041.53 Hz / 59.92 Hz = 367.8). */
+#ifndef BUF_SAMPLES                 /* (test builds: DEFS="-DBUF_SAMPLES=184 -DNBUF=6") */
 #define BUF_SAMPLES 368
+#endif
+#ifndef NBUF
 #define NBUF        3
+#endif
 
 /* PWM sample range (d32xr marssound.c:13-15 for this cycle setting:
  * SAMPLE_MIN 2, SAMPLE_MAX 1032, SAMPLE_CENTER (MAX - MIN) / 2 = 515).
