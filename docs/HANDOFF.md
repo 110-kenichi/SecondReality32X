@@ -203,6 +203,26 @@ ALKU、LNS&ZOOM、PLZPART、RAYSCRL、3DSINFLD、JPLOGO、CRED、TECHNO、U2 の
    無いため調査は一旦クローズ (ユーザー判断)。数えた事象 (塗り直し・途中描画・フリップの
    ずれ・スレーブの描き残し・パレット転送) は原因ではない。再発したら 32X の描画以外
    (メガドライブ側など) から調べる。計測のコードは `-DU2_FLASH` のときだけ入る。
+   **U2A / U2E の約 1 秒の止まり: 解決 (2026-12-09、実機の通し ROM b0b8bcb でユーザーが解消を確認)。**
+   - 症状: 描画が約 1 秒入らず、フリップだけ続く (表と裏の古い絵が交互に見える)。実機だけで ares では出ない。
+   - 原因: スレーブがジョブの入口で、マスターが書いた静的変数 (job_kind = 物体か塗りか、
+     job_nobj、job_c、job_bg など) をキャッシュ経由で読み、古い値をつかんでいた。種類を取り違えた
+     スレーブは仕事をせずに分担の取り合いだけ進め、マスターは「スレーブが取った」と判断して
+     その単位を描かない (実機 fzd: 止まりのフレームはリスト 0 件、塗り単位 マスター 1 / スレーブ 0、
+     正常は 134 件、11 / 13)。
+   - 直し (sh/visu.c、既定。`-DU2_NO_JOB_ARG` で旧方式):
+     ジョブの種類と物体数はジョブの引数 a (bit 0 種類、bit 1〜 物体数)、物体の表は b で渡す。
+     塗りのジョブの値は各 CPU がジョブの最初に 1 回だけ cache-through で読んで自分の
+     unit_work に写し (job_snap)、以後はそこから読む。塗りの関数は (u, unit_work*) を受け取る。
+   - cache_purge (sh/hw.h) を SH7604 ハードウェアマニュアルの手順に (詳細は下)。これ単独で
+     止まりが消えるかは未確認 (`build/fzp` で確認できる)。
+   - 同じ形の読み出し (RAYSCRL rep_sss、LNS&ZOOM lenshig、TECHNO koe_unit_p / doit_unit_p) も
+     cache-through にしたが、これらのパートでは症状が出ていないので効果は確かめようがない。
+   - 残した ROM: `build/fzp` (cache_purge だけの確認)、`build/p1prof` / `build/p18prof`
+     (直しあり) と `build/p1prof_old` / `build/p18prof_old` (`-DU2_NO_JOB_ARG`) の速さの比較。
+     診断用の build (fz、fz1、fzd、fzk、fzl、fzl0、base_fzd、nja) は削除した。作り直すときは
+     下の DEFS と commit (fzd = 34acd7a、fzl0 = 51e9de1 + tools/diag/fzl0-on-51e9de1.patch)。
+   以下は調査の経過。
    再発の可能性 (2026-12-09 ユーザー報告): U2A の宇宙船が出る場面で約 1 秒画面の更新が止まり、
    その間は表と裏のバッファが交互に見えた (2 枚は違う絵)、1 秒後に先へ進んだ。ユーザーは以前の
    ティアリング・スタッターと同じ問題かもしれないとのこと。フリップは続いていて新しい絵が
@@ -264,8 +284,7 @@ ALKU、LNS&ZOOM、PLZPART、RAYSCRL、3DSINFLD、JPLOGO、CRED、TECHNO、U2 の
    unit_work に写す」形に (visu.c job_snap、unit_p は (u, unit_work*))。比較用の計測版:
    `build/p1prof` / `build/p18prof` (新しい直し)、`build/p1prof_old` / `build/p18prof_old`
    (`-DU2_NO_JOB_ARG`、直しなし。cache_purge の直しは両方に入っている)。
-   実機 (2026-12-09、通し ROM b0b8bcb): ユーザー確認で止まりは解消しているように見える。
-   残り: C (RAYSCRL / LNS&ZOOM / TECHNO の cache-through、確かめようがない) を残すか戻すか。
+   実機 (2026-12-09、通し ROM b0b8bcb): ユーザー確認で止まりは解消。
    cache_purge の直しだけで止まりが消えるかの確認用: `build/fzp` (再現した base_fzd = 34acd7a
    に、新しい cache_purge (sh/hw.h) だけを当てたもの。tools/diag/fzp-on-34acd7a.patch)。
    他パートのスレーブ入口でマスターが書いた静的変数をキャッシュ経由で読んでいた箇所も
