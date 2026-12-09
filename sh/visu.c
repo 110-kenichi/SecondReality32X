@@ -1478,12 +1478,16 @@ static HOTFILL void fill_unit_dg(u32 u, u32 cpu)
 
 /* after visu_frame: the slave still in a unit (counted), the units done
  * in order by both SH2s so far */
+/* (U2_LOOP: the units' counts start again at each visu_init; the total
+ * so far is kept here, so the counts add up over the rounds) */
+static u32 dg_inorder_base;
 void visu_dg_sample(void)
 {
     unit_work *s = (unit_work *)ctx[1]->uw, *m = (unit_work *)ctx[0]->uw;
     if (*(volatile u32 *)CACHE_THROUGH(&s->dg_busy))
         visu_dg_busy++;
-    visu_dg_inorder = *(volatile u32 *)CACHE_THROUGH(&m->dg_inorder) +
+    visu_dg_inorder = dg_inorder_base +
+                      *(volatile u32 *)CACHE_THROUGH(&m->dg_inorder) +
                       *(volatile u32 *)CACHE_THROUGH(&s->dg_inorder);
 }
 #endif
@@ -1515,6 +1519,9 @@ static vctx *ctx_init(u8 *p, u8 *e)
 
 void visu_init(void *work, u32 bytes, void *work2, u32 bytes2)
 {
+#ifdef U2_FLASH
+    dg_inorder_base = visu_dg_inorder;  /* the total so far (0 at the part's load) */
+#endif
     u16 *a = (u16 *)work;
     avistan = (const u16 *)demo_data(DATA_VISUTAN, 0);
     const u16 *fd = (const u16 *)demo_data(DATA_VISUDIV, 0);
