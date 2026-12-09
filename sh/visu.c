@@ -675,6 +675,17 @@ static HOTF u16 *newclip(vctx *x, u16 *si, u16 *di, u16 dx, u16 flags)
 
 static const u16 *afd;                  /* afilldiv (in the work area) */
 /* the job (written by the master before split_post) */
+/* U2_JOB_ARG (fzk, user instruction 2026-12-09): the slave takes the
+ * job's kind and object count from the job's a (bit 0: 1 objects, 0 fill
+ * units; bits 1..: the object count) and the object table from b, and
+ * reads the other job values below cache-through (JV), not through its
+ * cache. (2026-12-09 hardware fzd: in the stop, the slave did nothing of
+ * the jobs the master thought it took.) Off: JV is the plain read. */
+#ifdef U2_JOB_ARG
+#define JV(v) (*(volatile __typeof__(v) *)CACHE_THROUGH(&(v)))
+#else
+#define JV(v) (v)
+#endif
 static const vctx *job_c[2];
 static const u8 *job_bg;                /* the gaps: from this picture */
 static u32 job_clear;                   /* or this colour + 1 (0: none) */
@@ -980,7 +991,7 @@ static HOTFILL void fill_poly(const u16 *r, int b0, int b1, unit_work *w)
         e.cury += cnt;
         s32 lx = e.lx, la = e.la, rx = e.rx, ra = e.ra;
         u16 lc = e.lc, lca = e.lca, rc = e.rc, rca = e.rca;
-        volatile u8 *row = visu_fb + (s32)y * 320;
+        volatile u8 *row = JV(visu_fb) + (s32)y * 320;
         for (; cnt > 0; cnt--, y++, row += 320) {
             if (y >= b1)
                 return;
@@ -1064,10 +1075,10 @@ static HOTFILL void gaps_row(volatile u8 *row, int y, const cov_row *cv, unit_wo
         int s = cv && i < cv->n ? cv->s[i] : 320;
         if (s > xx) {
             FZ_WR(w, s - xx);
-            if (job_bg)
-                span_copy(row, job_bg + y * 320, xx, s - 1);
+            if (JV(job_bg))
+                span_copy(row, JV(job_bg) + y * 320, xx, s - 1);
             else
-                span_flat(row, xx, s - 1, (u8)(job_clear - 1));
+                span_flat(row, xx, s - 1, (u8)(JV(job_clear) - 1));
         }
         if (cv && i < cv->n)
             xx = cv->e[i] + 1;
@@ -1080,8 +1091,8 @@ static HOTFILL void gaps_row(volatile u8 *row, int y, const cov_row *cv, unit_wo
 static HOTFILL void fill_unit(u32 u, u32 cpu)
 {
     int b0 = u * UNIT_ROWS, b1 = b0 + UNIT_ROWS;
-    int gaps = job_bg || job_clear;
-    unit_work *w = (unit_work *)ctx[cpu]->uw;
+    int gaps = JV(job_bg) || JV(job_clear);
+    unit_work *w = (unit_work *)JV(ctx[cpu])->uw;
 #ifdef U2_DIAG
     u16 tu = frt_read();
 #endif
@@ -1089,7 +1100,7 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
     w->ovf = 0;
     w->inorder = 0;
     for (int c = 0; c < 2; c++) {
-        const vctx *x = job_c[c];
+        const vctx *x = JV(job_c[c]);
         if (!x)
             continue;
         const u16 *l0 = x->l0;
@@ -1119,7 +1130,7 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
             if (gaps) {
                 WT0;
                 for (int i = 0; i < UNIT_ROWS; i++)
-                    gaps_row(visu_fb + (b0 + i) * 320, b0 + i, &w->cov[i], w);
+                    gaps_row(JV(visu_fb) + (b0 + i) * 320, b0 + i, &w->cov[i], w);
                 WT1;
             }
 #ifdef U2_DIAG
@@ -1136,11 +1147,11 @@ static HOTFILL void fill_unit(u32 u, u32 cpu)
     if (gaps) {
         WT0;
         for (int i = 0; i < UNIT_ROWS; i++)
-            gaps_row(visu_fb + (b0 + i) * 320, b0 + i, 0, w);
+            gaps_row(JV(visu_fb) + (b0 + i) * 320, b0 + i, 0, w);
         WT1;
     }
     for (int c = 0; c < 2; c++) {
-        const vctx *x = job_c[c];
+        const vctx *x = JV(job_c[c]);
         if (!x)
             continue;
         const u16 *l0 = x->l0;
@@ -1447,7 +1458,12 @@ static u32 job_nobj;
 
 static HOTF void geo_unit(vctx *x, u32 u, int before)
 {
+#ifdef U2_JOB_ARG
+    v_object *const *jo = JV(job_obj);
+    drawobject(x, JV(jo[u]));
+#else
     drawobject(x, job_obj[u]);
+#endif
 #ifdef U2_DIAG
     u16 t0 = frt_read();
 #endif
@@ -1482,14 +1498,19 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
     SH2_FRT_TCR = 0x01;                 /* the slave's FRT (sh/frt.h) */
 #endif
 #ifdef U2_FREEZE
-    u32 jk = job_kind, nd = 0;
-    int k = a ? 0 : 1;
+#ifdef U2_JOB_ARG
+    u32 jk = a & 1, nd = 0, nobj = a >> 1;
+    (void)b;
+#else
+    u32 jk = job_kind, nd = 0, nobj = job_nobj;
+#endif
+    int k = (a & 1) ? 0 : 1;
     if (jk) {
-        vctx *x = ctx[1];
-        SPLIT(1, tag, job_nobj, { nd++; if (!x->ovf) geo_unit(x, u, 1); },
+        vctx *x = JV(ctx[1]);
+        SPLIT(1, tag, nobj, { nd++; if (!x->ovf) geo_unit(x, u, 1); },
               FZ_SREC(k, seq, tag, jk, nd));
     } else {
-        void (*f)(u32, u32) = unit_p;
+        void (*f)(u32, u32) = JV(unit_p);
         SPLIT(1, tag, UNITS, { nd++; f(u, 1); }, FZ_SREC(k, seq, tag, jk, nd));
     }
 #else
@@ -1535,7 +1556,11 @@ void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
     job_obj = obj;
     job_nobj = n;
     job_kind = 1;
+#ifdef U2_JOB_ARG
+    split_post(JOB_U2, 1 | n << 1, obj, n);
+#else
     split_post(JOB_U2, 1, 0, n);
+#endif
     u32 w = SPLIT(0, 0, n, if (!m->ovf) geo_unit(m, u, 0), );
     SPLIT_REST(w, n, if (!m->ovf) geo_unit(m, u, 0));
 #ifdef U2_FREEZE
