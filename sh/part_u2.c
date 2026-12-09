@@ -1035,6 +1035,13 @@ int u2a_frame(u32 steps70)
             if (page_wait())
                 return 0;
             loop_round();
+#ifdef U2_FZD
+            /* user instruction 2026-12-09: the numbers as soon as a stop
+             * (and the frame drawn again after it) is recorded, not at the
+             * round's end */
+            if (fz_halt)
+                phase = A_END2;
+#endif
             return 0;
         }
         /* U2A.C:432-441: all pages to the background */
