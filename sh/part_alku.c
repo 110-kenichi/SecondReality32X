@@ -60,7 +60,7 @@
 #include "demo.h"
 #include "video.h"
 #include "work.h"
-#ifdef PART_PROF
+#if defined(PART_PROF) || defined(SND_DIAG)
 #include "frt.h"
 #include "text.h"
 #include "shared.h"
@@ -660,6 +660,12 @@ int alku_frame(u32 steps70)
         q = text_str(q, " U"); q = text_udec(q, SHARED->s_underruns, 1);
         q = text_str(q, " M"); q = text_udec(q, SHARED->s_mix_max, 1);
         text_draw(4, 2, buf);
+#elif defined(SND_DIAG)
+        {
+            char buf[40];
+            demo_snd_line(buf);
+            text_draw(4, 2, buf);
+        }
 #endif
         video_flip_request();
         flip_pending = 1;

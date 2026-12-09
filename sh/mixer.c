@@ -86,6 +86,9 @@ static volatile u32 n_mixed;        /* of them mixed again */
 static u32 next_mix;                /* the oldest buffer not mixed yet */
 static volatile u8 mixing;          /* mixer_poll_piece is mixing (or checking) */
 static u32 mixed_voices;            /* bit i: voice i was mixed in the buffer */
+#ifdef SND_DIAG
+static volatile u8 buf_ready[NBUF]; /* mixed since the DMA last began it */
+#endif
 
 static u32 rd32(u32 rom_ofs)
 {
@@ -214,6 +217,9 @@ static void mix_end(void)
         u32 r = (u32)(PWM_CENTER + (acc[1][i] >> MIX_SHIFT));
         out[i] = l << 16 | r;
     }
+#ifdef SND_DIAG
+    buf_ready[mix_b] = 1;
+#endif
     mix_open = 0;
 }
 
@@ -276,6 +282,11 @@ static void mix_next(void)
 void mixer_dma_irq(void)
 {
     volatile shared_block *sh = SHARED;
+#ifdef SND_DIAG
+    /* the DMA ended with the FIFO filled; empty now = the interrupt came
+     * so late that the PWM ran out of samples */
+    int empty = (MARS_PWM_LEFT & 0x4000) != 0;
+#endif
 
     (void)SH2_DMA_CHCR1;                    /* read TE, then clear it */
     SH2_DMA_CHCR1 = 0;                      /* (d32xr marshw.c:1130) */
@@ -287,6 +298,16 @@ void mixer_dma_irq(void)
     sh->s_ord_row = buf_pos[playing_buf];
     sh->s_zinfo = buf_zinfo[playing_buf];
     sh->s_tick_count = buf_ticks[playing_buf];
+#ifdef SND_DIAG
+    if (empty || !buf_ready[playing_buf]) {
+        if (empty)
+            sh->s_fifo_empty++;
+        if (!buf_ready[playing_buf])
+            sh->s_stale++;
+        sh->s_ev_pos = buf_pos[playing_buf];
+    }
+    buf_ready[playing_buf] = 0;
+#endif
 
     if (n_queued != n_mixed && !mixing) {   /* the main loop missed it */
         mix_next();
@@ -466,6 +487,9 @@ void mixer_init(void)
     }
     playing_buf = 0;
     dma_start(0);
+#ifdef SND_DIAG
+    buf_ready[0] = 0;
+#endif
 
     MARS_COMM(COMM_OFS_CONSUMED) = 0;
     MARS_INTMASK_LO = MARS_INT_CMD;

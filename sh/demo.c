@@ -13,6 +13,7 @@
 #include "demo.h"
 #include "parts.h"
 #include "sound_ipc.h"
+#include "text.h"
 #include "job.h"
 
 int test_main(void);
@@ -194,6 +195,20 @@ void demo_dac_upload(void)
     }
     video_set_palette(pal, 0, 256);
 }
+
+#ifdef SND_DIAG
+void demo_snd_line(char *q)
+{
+    volatile shared_block *sh = SHARED;
+    u32 p = sh->s_ev_pos;
+    q = text_str(q, "G"); q = text_udec(q, sh->s_stale, 1);
+    q = text_str(q, " E"); q = text_udec(q, sh->s_fifo_empty, 1);
+    q = text_str(q, " F"); q = text_udec(q, sh->s_mix_late, 1);
+    q = text_str(q, " U"); q = text_udec(q, sh->s_underruns, 1);
+    q = text_str(q, " P"); q = text_udec(q, p >> 16, 1);
+    q = text_str(q, "."); q = text_udec(q, (p >> 8) & 0xFF, 2);
+}
+#endif
 
 int m_main(void)
 {

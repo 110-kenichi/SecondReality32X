@@ -61,6 +61,11 @@ typedef struct {
     u32 s_mix_late;         /* buffers the DMA interrupt had to mix */
     u32 s_mix2_bad;         /* sh/mixer.c: mix2_asm differed from the C at
                                start-up (then the C is used) */
+    /* SND_DIAG (sh/mixer.c): */
+    u32 s_stale;            /* buffers the DMA began before they were mixed */
+    u32 s_fifo_empty;       /* DMA interrupts that found the left PWM FIFO
+                               empty (the output held a sample) */
+    u32 s_ev_pos;           /* s_ord_row of the last stale / empty event */
     u32 s_pad[16 - 14];
 } shared_block;
 

@@ -36,6 +36,12 @@ void demo_dac_upload(void);
 /* DIS dis_musplus() (distance to the music's next "plus" mark, -32..31)
  * and its "reached or passed" wait; *armed = 0 when the part starts */
 int demo_musplus(void);
+#ifdef SND_DIAG
+/* the sound diagnosis line (sh/mixer.c SND_DIAG): G stale buffers, E PWM
+ * FIFO empty, F early mixes in the interrupt, U missing tick records,
+ * P order.row of the last G / E */
+void demo_snd_line(char *q);
+#endif
 /* the running part is the first one run (START_PART): the C++ version's
  * Shim::isDemoFirstPart(), e.g. Parts/COMAN/COMAN_MAIN.cpp:240 */
 extern int demo_first;

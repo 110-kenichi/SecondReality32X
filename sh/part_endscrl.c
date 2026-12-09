@@ -39,6 +39,7 @@
  */
 #include "demo.h"
 #include "video.h"
+#include "text.h"
 
 #define DATA_ENDFONT  3
 #define DATA_ENDTEXT  4
@@ -173,6 +174,16 @@ static void update_back(void)
     u32 top = done[back] % IMG_H;
     for (u32 i = 0; i < IMG_H; i++)
         MARS_FRAMEBUFFER[IMG_TOP + i] = (u16)((IMG_BYTE + ((top + i) % IMG_H) * IMG_W) >> 1);
+#ifdef SND_DIAG
+    /* the sound diagnosis line in lines IMG_H.. (after the ring), shown in
+     * display rows 0..TEXT_CH-1 (over the top 6 image rows) */
+    char buf[40];
+    demo_snd_line(buf);
+    text_colors(12, 0);
+    text_draw(4, IMG_H, buf);
+    for (u32 i = 0; i < TEXT_CH; i++)
+        MARS_FRAMEBUFFER[i] = (u16)((IMG_BYTE + (IMG_H + i) * IMG_W) >> 1);
+#endif
 }
 
 void endscrl_init(void)

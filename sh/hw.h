@@ -53,6 +53,8 @@ static inline void cache_purge(void)
 #define MARS_PWM_CYCLE     MARS_REG16(0x32)
 #define MARS_PWM_STEREO_ADDR 0x20004034    /* long write = left (0x34), right (0x36) */
 #define MARS_PWM_MONO      MARS_REG16(0x38)   /* bit 15 on read: FIFO full */
+#define MARS_PWM_LEFT      MARS_REG16(0x34)   /* bit 14 on read: left FIFO empty
+                                                 (ares md/m32x/io-external.cpp:101-104) */
 
 #define MARS_VDP_DISPMODE  MARS_REG16(0x100)
 #define MARS_VDP_FBCTL     MARS_REG16(0x10A)
