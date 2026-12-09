@@ -628,6 +628,10 @@ static int dg_report(u32 steps70, int e)
         {
 #endif
 #ifdef U2_LOOP
+#ifdef U2_FZD
+        if (fz_halt)                    /* after "A0 LOOP000 " */
+            text_draw(4 + 11 * TEXT_CW, 2, "HALT");
+#endif
         dg_line(0, e ? "E" : "A", 0, 0, " LOOP", u2_loops + 1, 3, 0, 0, 0);   /* this round */
 #else
         dg_line(0, e ? "E" : "A", 0, 0, 0, 0, 0, 0, 0, 0);
@@ -1061,6 +1065,17 @@ int u2a_frame(u32 steps70)
         /* the music back to U2A's start as the report begins (MUSIC0
          * order 11; U2A draws from row 47, U2A.C:229-240), so its wait
          * runs under the report */
+#ifdef U2_FZD
+        /* user instruction 2026-12-09: no report at a round's end; only
+         * after a stop and the frame drawn again (HALT, stays) */
+        if (!fz_halt) {
+            demo_music(0, 11);
+            u2_loops++;
+            u2a_init();
+            phase = A_WAIT;
+            return 0;
+        }
+#endif
         if (!u2_restarted) {
             u2_restarted = 1;
             demo_music(0, 11);
