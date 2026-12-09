@@ -42,6 +42,13 @@ u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder, visu_dg_redo;
  * master / the slave did, polygon records in both lists, pixels the fill
  * wrote (both), VDIV calls with divisor 0 (both) */
 u32 visu_fz_um, visu_fz_us, visu_fz_rec, visu_fz_wr, visu_fz_d0;
+/* 2026-12-09 hardware (fzd): in the Z frames the master did 1 fill unit,
+ * the slave 0, no records. The slave's U2 jobs (written by the slave
+ * cache-through): all, job_kind (cached, as the slave's code reads it)
+ * not the job's a (1 objects, 0 fill units: split_post's, from the
+ * shared block), the same with job_kind read cache-through; [0] the
+ * objects job, [1] the fill job */
+u32 visu_fz_sj, visu_fz_jkc[2], visu_fz_jkm[2];
 #endif
 #endif
 
@@ -1423,6 +1430,18 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
     (void)kind; (void)a; (void)b;
     u32 tag = SPLIT_SLAVE_TAG(seq);
     cache_purge();                      /* what the master wrote */
+#ifdef U2_FREEZE
+    {
+        u32 jc = job_kind;
+        u32 jm = *(volatile u32 *)CACHE_THROUGH(&job_kind);
+        int k = a ? 0 : 1;
+        (*(volatile u32 *)CACHE_THROUGH(&visu_fz_sj))++;
+        if (jc != a)
+            (*(volatile u32 *)CACHE_THROUGH(&visu_fz_jkc[k]))++;
+        if (jm != a)
+            (*(volatile u32 *)CACHE_THROUGH(&visu_fz_jkm[k]))++;
+    }
+#endif
 #ifdef U2_DIAG
     SH2_FRT_TCR = 0x01;                 /* the slave's FRT (sh/frt.h) */
 #endif

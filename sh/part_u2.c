@@ -152,6 +152,7 @@ static u32 fz_rn, fz_rlast, fz_vn, fz_vlast;
  * the first stop's first frame, one of the frame where the drawing came
  * back. U2_FZD: after that frame, the report stays (photo). */
 extern u32 visu_fz_um, visu_fz_us, visu_fz_rec, visu_fz_wr, visu_fz_d0;
+extern u32 visu_fz_sj, visu_fz_jkc[2], visu_fz_jkm[2];
 typedef struct { u32 rec, um, us, wr, pf, d0, fb; } fz_fr;
 enum { FZ_Z, FZ_N };
 static u32 fz_n[2], fz_srec[2], fz_sum[2], fz_sus[2], fz_swr[2], fz_spf[2], fz_sd0[2];
@@ -545,6 +546,22 @@ static void fz_page2(void)
     fz_frame_rows(9, "END", &fz_back, fz_have_back);
     (void)q;
 }
+/* page 3: the slave's U2 jobs (visu.c visu_slave) */
+static void fz_page3(void)
+{
+    char buf[32], *q;
+#define FZ_CT(v) (*(volatile u32 *)CACHE_THROUGH(&(v)))
+    q = fz_kv(buf, "P3 SLAVE JOBS", FZ_CT(visu_fz_sj), 7);
+    fz_txt(0, buf);
+    q = fz_kv(buf, "JKC G", FZ_CT(visu_fz_jkc[0]), 5);
+    q = fz_kv(q, " F", FZ_CT(visu_fz_jkc[1]), 5);
+    fz_txt(1, buf);
+    q = fz_kv(buf, "JKM G", FZ_CT(visu_fz_jkm[0]), 5);
+    q = fz_kv(q, " F", FZ_CT(visu_fz_jkm[1]), 5);
+    fz_txt(2, buf);
+#undef FZ_CT
+    (void)q;
+}
 static int page;
 #endif
 
@@ -581,8 +598,10 @@ static int dg_report(u32 steps70, int e)
 #endif
         }
 #ifdef U2_FREEZE
-        else
+        else if (page == 1)
             fz_page2();
+        else
+            fz_page3();
 #endif
         present();
         shown++;
@@ -593,7 +612,7 @@ static int dg_report(u32 steps70, int e)
         return 0;
     shown = 0;
 #ifdef U2_FREEZE
-    page ^= 1;                          /* page 1, page 2, (U2_FZD halted: again) */
+    page = page == 2 ? 0 : page + 1;    /* pages 1, 2, 3, (U2_FZD halted: again) */
     if (page)
         return 0;
 #ifdef U2_FZD
