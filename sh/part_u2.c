@@ -117,21 +117,29 @@ static void dg_line(int i, const char *a, u32 va, int na, const char *b,
 static void dg_update(void);
 static void dg_lines(int i);
 #endif
+#ifdef U2_LOOP
+/* U2_LOOP (user instruction 2026-12-09: U2A over and over for the
+ * measurement): after U2A's report, MUSIC0 from order 11 again and U2A
+ * again; the counts add up over the rounds (not cleared) */
+static u32 u2_loops;
+#endif
 #ifdef U2_FREEZE
 /* U2_FREEZE (with U2_FLASH; 2026-12-09 user report: in U2A the picture
  * stopped for about 1 s, the two buffers shown in turn, then went on; at
- * random places, not every run): per drawn frame, a signature of 64 longs
- * of the back buffer before and after the drawing (Z: the same = the
+ * random places, not every run): per drawn frame, a signature of every
+ * 4th row of the back buffer before and after the drawing (Z: the same = the
  * drawing changed nothing; the longest run of such frames and its stream
  * frame), the back buffer's line table against the usual one (T), the
  * most VBlanks between two drawn frames (V). */
 static u32 fz_same, fz_run, fz_runmax, fz_runat, fz_lt, fz_vmax, fz_last;
+static u32 fz_prev_scene;
 static u32 fz_sig(void)
 {
-    u32 s = 0;
-    for (int k = 0; k < 64; k++) {
-        int y = 3 + (k * 37) % (IMG_H - 6), x = ((k * 53) % (IMG_W / 4)) * 4;
-        s = s * 31 + *(volatile u32 *)(IMG_LINE(y) + x);
+    u32 s = 0;                          /* every 4th row, whole */
+    for (int y = 1; y < IMG_H; y += 4) {
+        const volatile u32 *p = (const volatile u32 *)IMG_LINE(y);
+        for (int i = 0; i < IMG_W / 4; i++)
+            s = s * 31 + p[i];
     }
     return s;
 }
@@ -424,7 +432,11 @@ static int dg_report(u32 steps70, int e)
         video_fill(0);
         video_set_border(0);
         video_set_palette(pal, 0, 3);
+#ifdef U2_LOOP
+        dg_line(0, e ? "E" : "A", 0, 0, " LOOP", u2_loops, 3, 0, 0, 0);
+#else
         dg_line(0, e ? "E" : "A", 0, 0, 0, 0, 0, 0, 0, 0);
+#endif
         dg_lines(1);
 #ifdef U2_FREEZE
         dg_line(5, "Z", fz_same, 4, " R", fz_runmax, 3, "/", fz_runat, 4);
@@ -559,17 +571,33 @@ static int loop_round(void)
         fz_last = now;
         fz_lines_check();
         u32 s0 = fz_sig();
+        /* the scene this frame draws: the camera and every shown
+         * object's matrix; a frame of the same scene as the last may
+         * leave the buffer as it was, so only frames whose scene
+         * changed are counted */
+        u32 sc = 0;
+        for (int k = 0; k < 12; k++)
+            sc = sc * 31 + (u32)((const s32 *)&cam)[k];
+        for (int a = 1; a < conum; a++)
+            if (W->co[a].on) {
+                const s32 *m = (const s32 *)W->co[a].o->r0;
+                sc = sc * 31 + (u32)a;
+                for (int k = 0; k < 12; k++)
+                    sc = sc * 31 + (u32)m[k];
+            }
+        int moved = sc != fz_prev_scene;
+        fz_prev_scene = sc;
 #endif
         draw_frame();
         drew = 1;
 #ifdef U2_FREEZE
-        if (fz_sig() == s0) {
+        if (moved && fz_sig() == s0) {
             fz_same++;
             if (++fz_run > fz_runmax) {
                 fz_runmax = fz_run;
                 fz_runat = (u32)currframe / 2;
             }
-        } else {
+        } else if (moved) {
             fz_run = 0;
         }
 #endif
@@ -618,6 +646,9 @@ static int page_wait(void)
 
 static void loop_start(void)
 {
+#ifdef U2_FREEZE
+    fz_last = 0;                        /* V: only between drawn frames */
+#endif
     xit = 0;
     coppercnt = 0;
     syncframe = 0;
@@ -753,7 +784,17 @@ int u2a_frame(u32 steps70)
         return 0;
     default:
 #if defined(U2_FLASH) && !defined(PART_PROF)
+#ifdef U2_LOOP
+        if (dg_report(steps70, 0)) {
+            u2_loops++;
+            demo_music(0, 11);              /* MUSIC0, U2A's order */
+            u2a_init();
+            phase = A_WAIT;
+        }
+        return 0;
+#else
         return dg_report(steps70, 0);
+#endif
 #else
         return 1;
 #endif
