@@ -675,6 +675,12 @@ int alku_frame(u32 steps70)
             video_flip_wait();
             flip_pending = 0;
         }
+#ifdef ALKU_END_320
+        /* user choice (2026-12-09 card "no shift"): the last picture at
+         * x = 320, where U2ABG.UH matches ALKU's picture (measured 100%,
+         * 319: 85%); the original's last window is 319 (MAIN.C:87, a < 320) */
+        disp_a = 320;
+#endif
         for (int k = 0; k < 2; k++) {       /* the usual layout again */
             video_fill(0);
             video_set_border(0);
