@@ -186,6 +186,11 @@ ALKU、LNS&ZOOM、PLZPART、RAYSCRL、3DSINFLD、JPLOGO、CRED、TECHNO、U2 の
 
 改善のアイデア (未着手) は `docs/ideas.md` (ENDSCRL を MD の VDP のインターレースで縦 400 ライン表示)。
 
+- TODO (2026-12-09 ユーザー指示): cache_purge の直し (SH7604 マニュアルの手順) だけで U2A / U2E の
+  止まりを防げるかを実機で確かめる。`build/fzp` (止まりが再現した 34acd7a の fzd に新しい
+  cache_purge だけを当てたもの、差分 `tools/diag/fzp-on-34acd7a.patch`) を放置し、SR が 1 以上に
+  なれば防げない (原因はジョブ情報の読み出しだけ)、長時間出なければ消去の手順も原因だった。
+
 0. (クローズ) U2E の最後の文字の場面で、実機で画面が一瞬暗くなることが数回ある (ユーザー報告 2026-12-08)。
    ares では 0.25 秒ごとの撮影で暗いフレームは無く、下の事象もすべて 0。計測版 `build/p18flash`
    (`-DU2_FLASH`) の 5〜8 行目: `I` 範囲表・ポリゴン表があふれて順番どおりに塗った単位の数 /
@@ -215,7 +220,7 @@ ALKU、LNS&ZOOM、PLZPART、RAYSCRL、3DSINFLD、JPLOGO、CRED、TECHNO、U2 の
      塗りのジョブの値は各 CPU がジョブの最初に 1 回だけ cache-through で読んで自分の
      unit_work に写し (job_snap)、以後はそこから読む。塗りの関数は (u, unit_work*) を受け取る。
    - cache_purge (sh/hw.h) を SH7604 ハードウェアマニュアルの手順に (詳細は下)。これ単独で
-     止まりが消えるかは未確認 (`build/fzp` で確認できる)。
+     止まりが消えるかは未確認 (「6. 次にやること」の TODO、`build/fzp`)。
    - 同じ形の読み出し (RAYSCRL rep_sss、LNS&ZOOM lenshig、TECHNO koe_unit_p / doit_unit_p) も
      cache-through にしたが、これらのパートでは症状が出ていないので効果は確かめようがない。
    - 残した ROM: `build/fzp` (cache_purge だけの確認)、`build/p1prof` / `build/p18prof`
