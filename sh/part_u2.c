@@ -1000,6 +1000,33 @@ static void top_of_frame(void)
 
 enum { A_WAIT, A_RUN, A_END1, A_END2, A_DONE };
 
+/* No clear between ALKU and U2A (user 2026-12-09: "the screen need not be
+ * cleared"; the original's vid_init(3) -> m1o_init, VISU/AVIDM1.ASM:71-96,
+ * clears nothing, U2A.C:242-247; C++ U2A.cpp:160 clears). ALKU's last
+ * picture (both buffers, colours 0..63, ALKU's palette = U2ABG.UH's,
+ * measured equal 2026-12-09) stays until U2A's first frame. U2A's palette
+ * has the scene's colours at 0..63 and U2ABG's at 192..255 (U2A.C:152), so
+ * the picture's pixels are moved to 192..255 first, with 0..63 still
+ * showing U2ABG's colours meanwhile: nothing on the screen changes. */
+static int keep_done;
+static void keep_alku(void)
+{
+    u8 save[192];
+    for (int i = 0; i < 192; i++) {
+        save[i] = demo_dac[i];
+        demo_dac[i] = demo_dac[192 * 3 + i];
+    }
+    demo_dac_upload();
+    for (int k = 0; k < 2; k++) {
+        volatile u32 *d = (volatile u32 *)IMG_LINE(0);
+        for (int i = 0; i < IMG_W * IMG_H / 4; i++)
+            d[i] |= 0xC0C0C0C0;
+        video_flip();
+    }
+    for (int i = 0; i < 192; i++)
+        demo_dac[i] = save[i];
+}
+
 void u2a_init(void)
 {
     common_init(0);
@@ -1011,6 +1038,7 @@ void u2a_init(void)
         demo_dac[i] = scene0[16 + i];
     for (int i = 0; i < 64 * 3; i++)
         demo_dac[192 * 3 + i] = bg[16 + i];
+    keep_done = 0;
 }
 
 int u2a_frame(u32 steps70)
@@ -1018,15 +1046,18 @@ int u2a_frame(u32 steps70)
     top_of_frame();
     switch (phase) {
     case A_WAIT:
+        if (!keep_done) {
+            keep_alku();
+            keep_done = 1;
+        }
         if (!demo_mus_reached(11, 47))      /* U2A.C:229-240 */
             return 0;
         /* vid_init(3) (no mode set), the palette, the window: :242-247.
-         * C++:160 clears the screen; the original keeps the pages */
+         * C++:160 clears the screen; the original keeps the pages (here
+         * too, keep_alku) */
         visu_window(0, 319, 25, 174, 512, 9999999);
-        video_fill(0);
         video_set_border(0);
         pal_pending = 1;
-        present();
         loop_start();
         phase = A_RUN;
         return 0;
