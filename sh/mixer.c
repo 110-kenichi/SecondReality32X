@@ -317,15 +317,18 @@ void mixer_dma_irq(void)
     if (MARS_PWM_LEFT & 0x8000)
         sh->s_full_restart++;
 #endif
-#ifdef PWM_WAIT
-    /* test: start the next buffer only when the FIFO has room
-     * (at most about 200 FRT counts = 6 samples) */
+    /* Start the next buffer only when the FIFO has room (at most about
+     * 200 FRT counts = 6 samples). Restarted on a full FIFO, the output
+     * lost samples at some buffer starts: 2026-12-09 hardware recordings,
+     * clicks at 2 / 3 frame spacing (4 / 6 with 736-sample buffers), the
+     * wave jumping ahead by about 2.5 samples there, none in the PC mix;
+     * with this wait (then the PWM_WAIT test build) the user heard no
+     * clicks. */
     {
         u16 w0 = frt_read();
         while ((MARS_PWM_LEFT & 0x8000) && (u16)(frt_read() - w0) < 200)
             ;
     }
-#endif
     dma_start(playing_buf);
 
     /* as heard: the position at the start of the buffer now playing */
