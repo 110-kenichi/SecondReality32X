@@ -1,0 +1,51 @@
+diff --git a/sh/part_u2.c b/sh/part_u2.c
+index 5697aee..d1f2ffe 100644
+--- a/sh/part_u2.c
++++ b/sh/part_u2.c
+@@ -140,6 +140,10 @@ static u32 fz_rloop, fz_vloop;           /* U2_LOOP: round of the R / V maximum
+ #define FZ_R_STOP 20
+ #define FZ_V_STOP 50
+ static u32 fz_rn, fz_rlast, fz_vn, fz_vlast;
++/* fzl0 (user instruction 2026-12-09): 51e9de1's fzl, plus: after a stop
++ * (R >= 20) the first frame drawn again goes to the report, HALT, and the
++ * report stays */
++static int fz_halt;
+ static u32 fz_sig(void)
+ {
+     u32 s = 0;                          /* every 4th row, whole */
+@@ -440,6 +444,8 @@ static int dg_report(u32 steps70, int e)
+         video_set_border(0);
+         video_set_palette(pal, 0, 3);
+ #ifdef U2_LOOP
++        if (fz_halt)                    /* after "A0 LOOP000 " */
++            text_draw(4 + 11 * TEXT_CW, 2, "HALT");
+         dg_line(0, e ? "E" : "A", 0, 0, " LOOP", u2_loops + 1, 3, 0, 0, 0);   /* this round */
+ #else
+         dg_line(0, e ? "E" : "A", 0, 0, 0, 0, 0, 0, 0, 0);
+@@ -462,6 +468,8 @@ static int dg_report(u32 steps70, int e)
+     if (t < 420)
+         return 0;
+     shown = 0;
++    if (fz_halt)
++        return 0;
+     return 1;
+ }
+ #endif
+@@ -629,6 +637,8 @@ static int loop_round(void)
+ #endif
+             }
+         } else if (moved) {
++            if (fz_run >= FZ_R_STOP)
++                fz_halt = 1;
+             fz_run = 0;
+         }
+ #endif
+@@ -800,6 +810,8 @@ int u2a_frame(u32 steps70)
+             if (page_wait())
+                 return 0;
+             loop_round();
++            if (fz_halt)
++                phase = A_END2;
+             return 0;
+         }
+         /* U2A.C:432-441: all pages to the background */
