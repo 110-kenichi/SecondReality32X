@@ -184,6 +184,8 @@ ALKU、LNS&ZOOM、PLZPART、RAYSCRL、3DSINFLD、JPLOGO、CRED、TECHNO、U2 の
 
 ## 6. 次にやること
 
+改善のアイデア (未着手) は `docs/ideas.md` (ENDSCRL を MD の VDP のインターレースで縦 400 ライン表示)。
+
 0. (クローズ) U2E の最後の文字の場面で、実機で画面が一瞬暗くなることが数回ある (ユーザー報告 2026-12-08)。
    ares では 0.25 秒ごとの撮影で暗いフレームは無く、下の事象もすべて 0。計測版 `build/p18flash`
    (`-DU2_FLASH`) の 5〜8 行目: `I` 範囲表・ポリゴン表があふれて順番どおりに塗った単位の数 /
