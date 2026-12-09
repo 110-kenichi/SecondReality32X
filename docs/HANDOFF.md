@@ -256,6 +256,7 @@ ares: L0 W9。
 書いたサンプルが捨てられる。`build/pwmfull` (K = 掛け直しのとき左 FIFO が満杯だった回数) と
 `build/pwmwait` (`-DPWM_WAIT`: 満杯なら空きが出るまで最大 200 FRT 待ってから掛け直す) を作った。
 実機 (ユーザー): `build/buf184` ではクリックが確実に増える → バッファの切れ目が原因で確定。
+`build/pwmfull` (待ちなし、数えるだけ) ではプチプチが鳴り、K (掛け直しのとき FIFO 満杯) は増え続ける。
 **解決 (2026-12-09)**: `build/pwmwait` でプチプチが消えた (ユーザー確認)。`sh/mixer.c mixer_dma_irq` で
 DMA を掛け直す前に左 FIFO の満杯 (ビット 15) が解けるのを待つ (最大 200 FRT) 処理を通常の ROM に
 入れた。計測の仕組み (`SND_DIAG`、`PWM_WATCH`、`CT_OFF`、`BUF_SAMPLES`/`NBUF`) は計測版用に残す。
