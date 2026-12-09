@@ -675,12 +675,19 @@ static HOTF u16 *newclip(vctx *x, u16 *si, u16 *di, u16 dx, u16 flags)
 
 static const u16 *afd;                  /* afilldiv (in the work area) */
 /* the job (written by the master before split_post) */
-/* U2_JOB_ARG (fzk, user instruction 2026-12-09): the slave takes the
- * job's kind and object count from the job's a (bit 0: 1 objects, 0 fill
- * units; bits 1..: the object count) and the object table from b, and
- * reads the other job values below cache-through (JV), not through its
- * cache. (2026-12-09 hardware fzd: in the stop, the slave did nothing of
- * the jobs the master thought it took.) Off: JV is the plain read. */
+/* The slave takes the job's kind and object count from the job's a
+ * (bit 0: 1 objects, 0 fill units; bits 1..: the object count) and reads
+ * the other job values below cache-through (JV), not through its cache.
+ * (2026-12-09 hardware, U2A over and over: about 1 s of frames drawn with
+ * nothing in them, both buffers shown in turn; the diag build fzd: in
+ * those frames the master did 1 fill unit and the slave none, no polygon
+ * in the lists: the master saw the slave take the units, the slave did
+ * not do them. With this (fzk) it did not come, the build before (fzd
+ * 34acd7a) the same day: yes. User instruction 2026-12-09: in the normal
+ * build. U2_NO_JOB_ARG: the old way, the static job_kind / job_nobj.) */
+#ifndef U2_NO_JOB_ARG
+#define U2_JOB_ARG
+#endif
 #ifdef U2_JOB_ARG
 #define JV(v) (*(volatile __typeof__(v) *)CACHE_THROUGH(&(v)))
 #else
@@ -1514,6 +1521,15 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
         SPLIT(1, tag, UNITS, { nd++; f(u, 1); }, FZ_SREC(k, seq, tag, jk, nd));
     }
 #else
+#ifdef U2_JOB_ARG
+    if (a & 1) {
+        vctx *x = JV(ctx[1]);
+        SPLIT(1, tag, a >> 1, if (!x->ovf) geo_unit(x, u, 1), );
+    } else {
+        void (*f)(u32, u32) = JV(unit_p);
+        SPLIT(1, tag, UNITS, f(u, 1), );
+    }
+#else
     if (job_kind) {
         vctx *x = ctx[1];
         SPLIT(1, tag, job_nobj, if (!x->ovf) geo_unit(x, u, 1), );
@@ -1521,6 +1537,7 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
         void (*f)(u32, u32) = unit_p;
         SPLIT(1, tag, UNITS, f(u, 1), );
     }
+#endif
 #endif
 }
 
