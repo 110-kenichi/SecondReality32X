@@ -92,11 +92,26 @@ static uint32_t apply(const packet *p)
     return 0;
 }
 
+/* listening checks (not the console's mixing): HR_SOLO=n renders
+ * instrument n only; HR_INTERP=1 interpolates linearly between a sample and
+ * the next one in play order (across the loop seam) */
+static int solo, interp;
+
 static void mix(int32_t *acc, voice *v, uint32_t n)
 {
     uint32_t pos = v->pos;
+    if (solo && v->ins != solo)
+        n = 0;
     for (uint32_t i = 0; i < n; i++) {
-        acc[2 * i + v->right] += v->data[pos >> 16] * (int32_t)v->gain;
+        int32_t smp = v->data[pos >> 16];
+        if (interp) {
+            uint32_t nx = (pos >> 16) + 1;
+            if (v->loop && nx << 16 >= v->end)
+                nx = v->loop_pos >> 16;
+            int32_t b = nx << 16 < v->end ? v->data[nx] : 0;
+            smp = (smp * (int32_t)(65536 - (pos & 0xFFFF)) + b * (int32_t)(pos & 0xFFFF)) >> 16;
+        }
+        acc[2 * i + v->right] += smp * (int32_t)v->gain;
         pos += v->step;
         if (pos >= v->end) {
             if (v->loop) {
@@ -178,6 +193,8 @@ int main(int argc, char **argv)
     for (int i = 0; i < h->num_patterns; i++)
         ((uint32_t *)(song + h->patterns_tbl_off))[i] = be32(b + h->patterns_tbl_off + 4 * i);
 
+    solo = getenv("HR_SOLO") ? atoi(getenv("HR_SOLO")) : 0;
+    interp = getenv("HR_INTERP") ? atoi(getenv("HR_INTERP")) : 0;
     host_comm[COMM_OFS_ACK / 2] = SND_READY;
     if (!zinitmodule(song)) {
         fprintf(stderr, "bad module\n");
