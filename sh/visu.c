@@ -37,6 +37,11 @@ u32 visu_prof_redo;             /* frames drawn again (a list full) */
 #endif
 #ifdef U2_FLASH
 u32 visu_dg_flush, visu_dg_busy, visu_dg_inorder, visu_dg_redo;
+#ifdef U2_FREEZE
+/* the last frame's fill job: units the master / the slave did, list words,
+ * the master's first unit not taken (SPLIT), split_from as read after it */
+u32 visu_fz_um, visu_fz_us, visu_fz_lw, visu_fz_w, visu_fz_from;
+#endif
 #endif
 
 #define DATA_VISUTAN  54        /* AVISTAN.INC (tools/make_data.py) */
@@ -647,6 +652,7 @@ typedef struct {
     int inorder;                /* every pixel, no ranges */
     u32 f_tot, f_wr;            /* U2_DIAG: FRT ticks of units, writes */
     u32 dg_inorder, dg_busy;    /* U2_FLASH: units done in order; in a unit */
+    u32 dg_units;               /* U2_FREEZE: fill units done this frame */
 } unit_work;
 
 /* flat span [a, b] (drawfill_nrm :121-176, a <= b): bytes to a 4-byte
@@ -1176,6 +1182,11 @@ static void fill_lists(vctx *c0, vctx *c1)
     void (*f)(u32, u32) = unit_p;
     u32 w = SPLIT(0, 0, UNITS, f(u, 0), );
     SPLIT_REST(w, UNITS, f(u, 0));
+#ifdef U2_FREEZE
+    visu_fz_w = w;
+    visu_fz_from = SPLIT_CT(split_from);
+    visu_fz_lw = (u32)(c0->lp - c0->l0) + (c1 ? (u32)(c1->lp - c1->l0) : 0);
+#endif
 #ifdef PART_PROF
     visu_prof_units += w < UNITS ? UNITS - SPLIT_NUM(SPLIT_CT(split_from)) : 0;
     visu_prof_fill += vbl_ticks32(0) - t0;
@@ -1396,6 +1407,10 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
 void visu_frame(const u8 *bg, int clear, u8 c, v_object *const *obj, u32 n)
 {
     vctx *m = ctx[0], *s = ctx[1];
+#ifdef U2_FREEZE
+    for (int c = 0; c < 2; c++)
+        *(volatile u32 *)CACHE_THROUGH(&((unit_work *)ctx[c]->uw)->dg_units) = 0;
+#endif
     job_bg = bg;
     job_clear = clear ? (u32)c + 1 : 0;
 #ifdef PART_PROF
@@ -1473,6 +1488,9 @@ static HOTFILL void fill_unit_dg(u32 u, u32 cpu)
     unit_work *w = (unit_work *)ctx[cpu]->uw;
     *(volatile u32 *)CACHE_THROUGH(&w->dg_busy) = 1;
     fill_unit(u, cpu);
+#ifdef U2_FREEZE
+    (*(volatile u32 *)CACHE_THROUGH(&w->dg_units))++;
+#endif
     *(volatile u32 *)CACHE_THROUGH(&w->dg_busy) = 0;
 }
 
@@ -1489,6 +1507,10 @@ void visu_dg_sample(void)
     visu_dg_inorder = dg_inorder_base +
                       *(volatile u32 *)CACHE_THROUGH(&m->dg_inorder) +
                       *(volatile u32 *)CACHE_THROUGH(&s->dg_inorder);
+#ifdef U2_FREEZE
+    visu_fz_um = *(volatile u32 *)CACHE_THROUGH(&m->dg_units);
+    visu_fz_us = *(volatile u32 *)CACHE_THROUGH(&s->dg_units);
+#endif
 }
 #endif
 

@@ -140,6 +140,23 @@ static u32 fz_rloop, fz_vloop;           /* U2_LOOP: round of the R / V maximum 
 #define FZ_R_STOP 20
 #define FZ_V_STOP 50
 static u32 fz_rn, fz_rlast, fz_vn, fz_vlast;
+/* 2026-12-09 hardware (fzl): R 54, SR 3, V 11, M 0, T 0: frames drawn,
+ * the back buffer as before. Next: in those frames, did the fill units
+ * run (master / slave counts), were the lists empty, does a write to the
+ * back buffer read back (probe), and the FBCTL / split values */
+extern u32 visu_fz_um, visu_fz_us, visu_fz_lw, visu_fz_w, visu_fz_from;
+static u32 fz_pf;                       /* probe: write not read back */
+static u32 fz_umiss, fz_lempty;         /* stuck frames: units < 25, list 0 */
+static u32 fz_sn[6];                    /* at the last stop's 20th frame */
+static u32 fz_probe(void)
+{
+    volatile u32 *p = (volatile u32 *)IMG_LINE(100);
+    u32 v = *p, r;
+    *p = ~v;
+    r = *p;
+    *p = v;
+    return r != ~v;
+}
 static u32 fz_sig(void)
 {
     u32 s = 0;                          /* every 4th row, whole */
@@ -453,6 +470,9 @@ static int dg_report(u32 steps70, int e)
         dg_line(8, "SR", fz_rn, 3, " LAST", fz_rlast, 3, 0, 0, 0);    /* stops: R >= 20 */
         dg_line(9, "SV", fz_vn, 3, " LAST", fz_vlast, 3, 0, 0, 0);    /* stops: V >= 50 */
 #endif
+        dg_line(10, "U", fz_sn[0], 2, "/", fz_sn[1], 2, " L", fz_sn[2], 5);
+        dg_line(11, "W", fz_sn[3], 2, " F", fz_sn[4], 2, " C", fz_sn[5], 5);
+        dg_line(12, "PF", fz_pf, 3, " UM", fz_umiss, 3, " LE", fz_lempty, 3);
 #endif
         present();
         shown++;
@@ -592,6 +612,8 @@ static int loop_round(void)
         }
         fz_last = now;
         fz_lines_check();
+        fz_pf += fz_probe();
+        u32 fbctl = MARS_VDP_FBCTL;
         u32 s0 = fz_sig();
         /* the scene this frame draws: the camera and every shown
          * object's matrix; a frame of the same scene as the last may
@@ -615,7 +637,17 @@ static int loop_round(void)
 #ifdef U2_FREEZE
         if (moved && fz_sig() == s0) {
             fz_same++;
+            if (visu_fz_um + visu_fz_us < 25)       /* UNITS (visu.c) */
+                fz_umiss++;
+            if (!visu_fz_lw)
+                fz_lempty++;
             if (fz_run + 1 == FZ_R_STOP) {  /* once a run */
+                fz_sn[0] = visu_fz_um;
+                fz_sn[1] = visu_fz_us;
+                fz_sn[2] = visu_fz_lw;
+                fz_sn[3] = visu_fz_w;
+                fz_sn[4] = visu_fz_from & 0xFFFF;
+                fz_sn[5] = fbctl;
                 fz_rn++;
 #ifdef U2_LOOP
                 fz_rlast = u2_loops + 1;
