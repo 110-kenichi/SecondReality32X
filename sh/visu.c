@@ -76,6 +76,9 @@ static void fz_job_master(int k)
     volatile u32 *q_ = (volatile u32 *)CACHE_THROUGH(visu_fz_srec[k]);  \
     q_[0] = (seq); q_[1] = (tag) >> 16; q_[2] = (jk);                   \
     q_[3] = (jk) ? (nd) : 0; q_[4] = (jk) ? 0 : (nd);                   \
+    (*(volatile u32 *)CACHE_THROUGH(&visu_fz_sj))++;                    \
+    if ((jk) != (k ? 0u : 1u))          /* job_kind not the job's a */  \
+        (*(volatile u32 *)CACHE_THROUGH(&visu_fz_jkc[k]))++;            \
 } while (0)
 #endif
 #endif
@@ -1459,7 +1462,11 @@ RAMCODE void visu_slave(u32 kind, u32 a, const void *b, u32 seq)
     (void)kind; (void)a; (void)b;
     u32 tag = SPLIT_SLAVE_TAG(seq);
     cache_purge();                      /* what the master wrote */
-#ifdef U2_FREEZE
+#if defined(U2_FREEZE) && defined(U2_FZ_ENTRY)
+    /* (2026-12-09 hardware: with this block at the job's entry, between
+     * the purge and the job_kind read, the stop did not come in about
+     * 100 minutes; with the job's values recorded only at its end it
+     * came in round 2. Off by default.) */
     {
         u32 jc = job_kind;
         u32 jm = *(volatile u32 *)CACHE_THROUGH(&job_kind);
